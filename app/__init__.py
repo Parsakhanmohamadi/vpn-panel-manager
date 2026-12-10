@@ -1,0 +1,1 @@
+"""VPN Panel Manager application."""
