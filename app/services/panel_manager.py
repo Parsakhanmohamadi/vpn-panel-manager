@@ -1,6 +1,7 @@
 import asyncio
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -88,12 +89,12 @@ class PanelManager:
         self.adapter_factory = adapter_factory
         self.check_slots = asyncio.Semaphore(concurrency)
 
-    async def page(self, page: int, size: int) -> tuple[list[Panel], int, int]:
+    async def page(self, page: int, size: int, *, panel_type: str | None = None) -> tuple[list[Panel], int, int]:
         async with self.sessions() as session:
             repo = PanelRepository(session, self.cipher)
-            total = await repo.count()
+            total = await repo.count(panel_type=panel_type)
             page = max(0, min(page, (total - 1) // size))
-            return await repo.list(offset=page * size, limit=size), total, page
+            return await repo.list(offset=page * size, limit=size, panel_type=panel_type), total, page
 
     async def panel(self, panel_id: int) -> tuple[Panel, tuple[int, int, int]]:
         async with self.sessions() as session:
@@ -114,6 +115,15 @@ class PanelManager:
             return EditSnapshot(panel, PanelInput(panel.name, connection, await repo.tariffs(panel_id)),
                                 await repo.sources(panel_id))
 
+    @asynccontextmanager
+    async def open_adapter(self, connection: Connection) -> AsyncIterator[BasePanelAdapter]:
+        async with self.check_slots, self.adapter_factory(
+            connection.panel_type, connection.panel_version, connection.base_url,
+            connection.credentials.username, connection.credentials.password,
+            timeout=self.timeout, allowed_private_networks=self.allowed_private_networks, ca_file=self.ca_file,
+        ) as adapter:
+            yield adapter
+
     async def check(
         self,
         connection: Connection,
@@ -126,11 +136,7 @@ class PanelManager:
         needs_2fa = False
         valid = frozenset()
         try:
-            async with self.check_slots, self.adapter_factory(
-                connection.panel_type, connection.panel_version, connection.base_url,
-                connection.credentials.username, connection.credentials.password,
-                timeout=self.timeout, allowed_private_networks=self.allowed_private_networks, ca_file=self.ca_file,
-            ) as adapter:
+            async with self.open_adapter(connection) as adapter:
                 await adapter.authenticate(two_factor_code=code)
                 expected_type = "admin" if connection.panel_type == "pasarguard" else "outbound"
                 if any(source_type == expected_type for source_type, _ in sources):

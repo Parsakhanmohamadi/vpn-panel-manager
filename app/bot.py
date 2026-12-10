@@ -5,7 +5,7 @@ from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 from aiogram.fsm.strategy import FSMStrategy
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.config import Settings
+from app.config import Settings, TrafficUnitMode
 from app.database.session import make_engine
 from app.handlers.panels import make_panel_router
 
@@ -20,6 +20,7 @@ def create_dispatcher(
     *,
     panel_manager: PanelManager | None = None,
     timezone: ZoneInfo = ZoneInfo("UTC"),
+    traffic_unit_mode: TrafficUnitMode = TrafficUnitMode.DECIMAL,
 ) -> Dispatcher:
     dispatcher = Dispatcher(
         disable_fsm=True,
@@ -32,7 +33,7 @@ def create_dispatcher(
     dispatcher.include_router(make_start_router(management_enabled=panel_manager is not None))
     if panel_manager is not None:
         dispatcher["panel_manager"] = panel_manager
-        dispatcher.include_router(make_panel_router(timezone=timezone))
+        dispatcher.include_router(make_panel_router(timezone=timezone, traffic_unit_mode=traffic_unit_mode))
     return dispatcher
 
 
@@ -49,7 +50,8 @@ async def run_bot(token: str, authorized_user_ids: frozenset[int], settings: Set
         )
         await manager.page(0, 1)
         dispatcher = create_dispatcher(
-            authorized_user_ids, panel_manager=manager, timezone=ZoneInfo(settings.display_timezone)
+            authorized_user_ids, panel_manager=manager, timezone=ZoneInfo(settings.display_timezone),
+            traffic_unit_mode=settings.traffic_unit_mode,
         )
         async with Bot(token=token) as bot:
             await dispatcher.start_polling(

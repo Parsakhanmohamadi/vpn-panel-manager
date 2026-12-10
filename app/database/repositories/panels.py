@@ -5,7 +5,7 @@ from pydantic import SecretStr
 from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.models import Panel, Tariff, TrafficSource
+from app.database.models import Panel, Tariff, TrafficSource, utc_now
 from app.panels.urls import validate_panel_base_url
 from app.services.security import CredentialCipher
 
@@ -52,11 +52,16 @@ class PanelRepository:
     async def get(self, panel_id: int) -> Panel | None:
         return await self.session.get(Panel, panel_id)
 
-    async def count(self) -> int:
-        return await self.session.scalar(select(func.count()).select_from(Panel)) or 0
+    async def count(self, *, panel_type: str | None = None) -> int:
+        query = select(func.count()).select_from(Panel)
+        if panel_type is not None:
+            query = query.where(Panel.panel_type == panel_type)
+        return await self.session.scalar(query) or 0
 
-    async def list(self, *, offset: int = 0, limit: int | None = None) -> list[Panel]:
+    async def list(self, *, offset: int = 0, limit: int | None = None, panel_type: str | None = None) -> list[Panel]:
         query = select(Panel).order_by(Panel.id).offset(offset).limit(limit)
+        if panel_type is not None:
+            query = query.where(Panel.panel_type == panel_type)
         return list(await self.session.scalars(query))
 
     async def tariffs(self, panel_id: int) -> tuple[int, int, int]:
@@ -82,6 +87,28 @@ class PanelRepository:
             select(TrafficSource.source_type, TrafficSource.source_identifier).where(TrafficSource.panel_id == panel_id)
         )
         return frozenset((row.source_type, row.source_identifier) for row in rows)
+
+    async def enabled_sources(self, panel_id: int, source_type: str) -> frozenset[str]:
+        values = await self.session.scalars(select(TrafficSource.source_identifier).where(
+            TrafficSource.panel_id == panel_id,
+            TrafficSource.source_type == source_type,
+            TrafficSource.is_enabled.is_(True),
+        ))
+        return frozenset(values)
+
+    async def set_default_sources(self, panel: Panel, source_type: str, identifiers: frozenset[str]) -> bool:
+        result = await self.session.execute(update(Panel).where(self._revision(panel)).values(updated_at=utc_now()))
+        if not result.rowcount:
+            return False
+        await self.session.execute(delete(TrafficSource).where(
+            TrafficSource.panel_id == panel.id, TrafficSource.source_type == source_type
+        ))
+        self.session.add_all(
+            TrafficSource(panel_id=panel.id, source_type=source_type, source_identifier=identifier,
+                          source_display_name=identifier, is_enabled=True)
+            for identifier in sorted(identifiers)
+        )
+        return True
 
     async def keep_sources(self, panel_id: int, valid: frozenset[tuple[str, str]]) -> None:
         query = delete(TrafficSource).where(TrafficSource.panel_id == panel_id)

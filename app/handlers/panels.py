@@ -8,6 +8,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, ErrorEvent, InlineKeyboardButton, Message
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.config import TrafficUnitMode
+from app.handlers.outbound_traffic import make_outbound_router, show_outbound_panels, start_outbound_report
 from app.handlers.panel_form import PanelForm, make_form_router, panel_label, show_step, start_manual_code
 from app.handlers.panel_ui import answer_callback, render, time_text
 from app.keyboards.panels import PanelAction, action, main_menu, menu
@@ -76,7 +78,7 @@ async def _show_detail(message: Message, manager: PanelManager, panel_id: int, t
                  screen=message.message_id)
 
 
-def make_panel_router(*, timezone: ZoneInfo) -> Router:
+def make_panel_router(*, timezone: ZoneInfo, traffic_unit_mode: TrafficUnitMode = TrafficUnitMode.DECIMAL) -> Router:
     router = Router(name="panel-management")
 
     @router.message(Command("cancel"))
@@ -147,9 +149,14 @@ def make_panel_router(*, timezone: ZoneInfo) -> Router:
                 lines.extend(f"{STATUS_TEXT[status]}: {counts[status]}" for status in PanelHealth)
                 await render(message, "📈 آمار کلی\n\n" + "\n".join(lines),
                              menu([action("↩️ منوی اصلی", "home")]), screen=message.message_id)
-            case "traffic" | "cost" | "settings":
+            case "traffic" | "traffic_page":
+                if operation == "traffic" and item:
+                    panel, _ = await panel_manager.panel(item)
+                    await start_outbound_report(message, state, panel, panel_manager, traffic_unit_mode, timezone)
+                else:
+                    await show_outbound_panels(message, panel_manager, item)
+            case "cost" | "settings":
                 text = {
-                    "traffic": "گزارش حجم مصرفی در مرحلهٔ گزارش‌گیری اضافه می‌شود.",
                     "cost": "محاسبهٔ هزینه در مرحلهٔ تعرفه‌ها اضافه می‌شود.",
                     "settings": f"منطقهٔ زمانی نمایش: {timezone.key}\nویرایش تنظیمات در مرحلهٔ پایش اضافه می‌شود.",
                 }[operation]
@@ -171,4 +178,5 @@ def make_panel_router(*, timezone: ZoneInfo) -> Router:
             await render(message, text, menu([action("↩️ مدیریت پنل‌ها", "list")]), screen=screen)
 
     router.include_router(make_form_router())
+    router.include_router(make_outbound_router(mode=traffic_unit_mode, timezone=timezone))
     return router

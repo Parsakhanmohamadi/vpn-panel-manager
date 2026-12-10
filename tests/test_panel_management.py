@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import replace
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -16,9 +17,10 @@ from app.database.migrate import upgrade_database
 from app.database.models import Tariff, TrafficSource
 from app.database.repositories.panels import PanelCredentials
 from app.database.session import make_engine
-from app.panels.base import AuthenticationFailed, PanelHealth, PanelUnavailable, TwoFactorRequired
+from app.panels.base import AuthenticationFailed, OutboundTraffic, PanelHealth, PanelUnavailable, TrafficUnavailable, TwoFactorRequired
 from app.services.panel_manager import Connection, PanelChanged, PanelInput, PanelManager
 from app.services.security import CredentialCipher, initialize_key_file
+from app.services.traffic_service import TrafficService
 
 BOT_TOKEN = "123456:example-token-for-tests"
 
@@ -280,3 +282,145 @@ async def test_manual_check_accepts_interactive_two_factor(telegram, manager):
     assert "آنلاین" in telegram.last.text
     assert (await manager.panel(panel_id))[0].status == "online"
     assert isinstance(telegram.events[-2], DeleteMessage)
+
+
+def sample(tag, upload, download):
+    return OutboundTraffic(tag, upload, download, upload + download, datetime(2026, 12, 10, 12, tzinfo=UTC))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("version", "label"), [("2.9.4", "ثنایی ۲.۹.۴"), ("3.4.2", "ثنایی ۳.۴.۲")])
+async def test_outbound_report_saves_defaults_and_refresh_keeps_a_partial_selection(
+    telegram, manager, monkeypatch, version, label
+):
+    value = draft()
+    panel_id = await seed(manager, replace(value, connection=replace(value.connection, panel_version=version)))
+    button_label = f"Germany | {label}"
+    other = draft(name="PasarGuard")
+    await seed(manager, replace(other, connection=replace(other.connection, panel_type="pasarguard", panel_version="5.6.0")))
+    readings = [sample("proxy", 750_000_000, 250_000_000), sample("direct", 2_000_000_000, 0), sample("idle", 0, 0)]
+
+    async def get_outbound_traffic(self):
+        return tuple(readings)
+
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
+    await telegram.text("/start")
+    await telegram.press("📊 حجم مصرفی")
+    assert telegram.button(button_label)
+    assert not any(
+        "PasarGuard" in button.text for row in telegram.last.reply_markup.inline_keyboard for button in row
+    )
+    await telegram.press(button_label)
+    assert telegram.button("⬜ direct")
+    await telegram.press("⬜ proxy")
+    await telegram.press("⬜ idle")
+    await telegram.press("💾 ذخیره پیش‌فرض")
+    async with manager.sessions() as session:
+        sources = await session.scalars(select(TrafficSource).where(TrafficSource.panel_id == panel_id))
+        assert {item.source_identifier for item in sources} == {"proxy", "idle"}
+    await telegram.press("📊 مشاهده گزارش")
+    assert "مجموع مصرف انتخاب‌شده: 1.00 GB" in telegram.last.text
+    assert "آپلود: 750.00 MB | دانلود: 250.00 MB" in telegram.last.text
+    assert "direct" not in telegram.last.text
+    await telegram.press("MB")
+    assert "مجموع مصرف انتخاب‌شده: 1,000.00 MB" in telegram.last.text
+    await telegram.press("✖️ لغو")
+    await telegram.press("📊 حجم مصرفی")
+    await telegram.press(button_label)
+    assert telegram.button("☑️ proxy") and telegram.button("☑️ idle")
+    await telegram.press("📊 مشاهده گزارش")
+
+    readings[:] = [sample("direct", 2_000_000_000, 0), sample("idle", 0, 0)]
+    await telegram.press("🔄 به‌روزرسانی گزارش")
+    assert "گزارش ناقص" in telegram.last.text
+    assert "مجموع مصرف خروجی‌های دارای آمار: 0.00 MB" in telegram.last.text
+    assert "proxy\nآمار در دسترس نیست" in telegram.last.text
+    readings[:] = [sample("direct", 2_000_000_000, 0)]
+    await telegram.press("🔄 به‌روزرسانی گزارش")
+    assert "مجموع مصرف در دسترس نیست" in telegram.last.text
+    assert "0.00" not in telegram.last.text
+
+
+@pytest.mark.asyncio
+async def test_outbound_selector_paginates_long_tags_and_uses_opaque_callback_data(telegram, manager, monkeypatch):
+    panel_id = await seed(manager, draft())
+    tags = [f"outbound-{i}-" + ("ت" * 150 if i == 7 else "tag") for i in range(8)]
+
+    async def get_outbound_traffic(self):
+        return tuple(sample(tag, 1_000_000, 0) for tag in tags)
+
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
+    await telegram.text("/start")
+    await telegram.press("🖥 مدیریت پنل‌ها")
+    await telegram.press("📊 مصرف")
+    await telegram.press("⬜ outbound-0-tag")
+    await telegram.press("بعدی ▶️")
+    button = next(
+        button for row in telegram.last.reply_markup.inline_keyboard for button in row if "outbound-7-" in button.text
+    )
+    assert len(button.callback_data.encode()) <= 64
+    assert "outbound-" not in button.callback_data
+    await telegram.callback(button.callback_data)
+    await telegram.press("📊 مشاهده گزارش")
+    assert "مجموع مصرف انتخاب‌شده: 2.00 MB" in telegram.last.text
+    assert "↩️ جزئیات پنل" in [button.text for row in telegram.last.reply_markup.inline_keyboard for button in row]
+    await telegram.press("↩️ جزئیات پنل")
+    assert str(panel_id) in telegram.button("📊 مصرف")
+
+
+@pytest.mark.asyncio
+async def test_missing_traffic_and_interactive_2fa_do_not_fabricate_results(telegram, manager, monkeypatch):
+    value = draft(url="https://two-factor.example/")
+    await manager.save(value, await manager.check(value.connection, code=SecretStr("123456")))
+    original_auth = MockAdapter.authenticate
+    reading = []
+
+    async def authenticate(self, *, two_factor_code=None):
+        await original_auth(self, two_factor_code=two_factor_code)
+        self.authenticated = True
+
+    async def get_outbound_traffic(self):
+        if not getattr(self, "authenticated", False):
+            await self.authenticate()
+        return tuple(reading)
+
+    monkeypatch.setattr(MockAdapter, "authenticate", authenticate)
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
+    await telegram.text("/start")
+    await telegram.press("🖥 مدیریت پنل‌ها")
+    await telegram.press("📊 مصرف")
+    assert "شش‌رقمی" in telegram.last.text
+    await telegram.text("۱۲۳۴۵۶")
+    assert "موجود نیست" in telegram.last.text and "0.00" not in telegram.last.text
+    reading.append(sample("proxy", 123, 123))
+    await telegram.press("🔄 تلاش دوباره")
+    await telegram.text("۱۲۳۴۵۶")
+    assert telegram.button("⬜ proxy")
+    assert sum(isinstance(method, DeleteMessage) for method in telegram.events) == 2
+
+
+@pytest.mark.asyncio
+async def test_saving_defaults_rejects_stale_panel_revision_and_keeps_other_source_types(manager, monkeypatch):
+    panel_id = await seed(manager, draft())
+    async with manager.sessions.begin() as session:
+        session.add_all([
+            TrafficSource(panel_id=panel_id, source_type="admin", source_identifier="8", source_display_name="user"),
+            TrafficSource(panel_id=panel_id, source_type="outbound", source_identifier="stale", source_display_name="old"),
+        ])
+
+    async def get_outbound_traffic(self):
+        return (sample("active", 1, 0),)
+
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
+    panel, _ = await manager.panel(panel_id)
+    service = TrafficService(manager)
+    original = await service.read_outbounds(panel)
+    assert original.defaults == frozenset({"stale"})
+    with pytest.raises(TrafficUnavailable):
+        await service.save_outbound_defaults(original, frozenset({"stale"}))
+    refreshed = await service.save_outbound_defaults(original, frozenset({"active"}))
+    assert refreshed.defaults == frozenset({"active"})
+    with pytest.raises(PanelChanged):
+        await service.save_outbound_defaults(original, frozenset())
+    result = await manager.edit_snapshot(panel_id)
+    assert result.sources == frozenset({("admin", "8"), ("outbound", "active")})

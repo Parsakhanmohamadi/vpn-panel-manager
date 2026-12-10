@@ -61,6 +61,12 @@ Job داخلی `QueryStats` را با `Reset_: false` فراخوانی می‌ک
 
 [مدل نسخهٔ ۲](https://github.com/MHSanaei/3x-ui/blob/50603fd43005e45f0cf56585f67708b9c5fb050c/database/model/model.go) · [مدل نسخهٔ ۳](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/internal/database/model/model.go) · [کنترلر تنظیمات نسخهٔ ۲](https://github.com/MHSanaei/3x-ui/blob/50603fd43005e45f0cf56585f67708b9c5fb050c/web/controller/xray_setting.go) · [کنترلر تنظیمات نسخهٔ ۳](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/internal/web/controller/xray_setting.go)
 
+### گزارش تلگرام در مرحلهٔ ۸
+
+- انتخاب Outbound هر پنل از ردیف‌های همین endpoint ساخته می‌شود. پیش‌فرض با `tag` و شناسهٔ پنل نگهداری می‌شود. Direct و Block فقط با انتخاب صریح کاربر وارد گزارش می‌شوند.
+- پس از تازه‌سازی، خروجی بدون ردیف به‌عنوان ناموجود باقی می‌ماند. مجموع در صورت وجود فقط بر اساس شمارنده‌های معتبر محاسبه می‌شود و نامعلوم بودن دوره و احتمال همپوشانی در گزارش ذکر می‌شود.
+- خواندن گزارش به پنل متصل می‌شود و در حالت 2FA می‌تواند کد تازه درخواست کند. کد در پیش‌فرض یا وضعیت گزارش ذخیره نمی‌شود. تست مسیر تلگرام و ذخیره‌سازی محلی با Adapter شبیه‌سازی‌شده انجام شده است.
+
 ## پاسارگارد v5.6.0
 
 | عملیات | مسیر | قرارداد مشاهده‌شده |
