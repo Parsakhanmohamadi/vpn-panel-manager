@@ -1,0 +1,174 @@
+import secrets
+from zoneinfo import ZoneInfo
+
+from aiogram import Router
+from aiogram.filters import Command, ExceptionTypeFilter
+from aiogram.filters.callback_data import CallbackData
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, ErrorEvent, InlineKeyboardButton, Message
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.handlers.panel_form import PanelForm, make_form_router, panel_label, show_step, start_manual_code
+from app.handlers.panel_ui import answer_callback, render, time_text
+from app.keyboards.panels import PanelAction, action, main_menu, menu
+from app.panels.base import PanelHealth
+from app.services.panel_manager import STATUS_TEXT, PanelChanged, PanelManager
+from app.services.security import CredentialProtectionError
+
+_PAGE_SIZE = 4
+
+
+class RemovePanel(CallbackData, prefix="rm"):
+    nonce: str
+
+
+def _panel_buttons(panel_id: int) -> list[list[InlineKeyboardButton]]:
+    return [
+        [action("📊 مصرف", "traffic", panel_id), action("💰 هزینه", "cost", panel_id),
+         action("🔄 تست اتصال", "check", panel_id)],
+        [action("✏️ ویرایش", "edit", panel_id), action("🗑 حذف", "remove", panel_id)],
+    ]
+
+
+async def _show_list(message: Message, manager: PanelManager, page: int, timezone: ZoneInfo, *, notice="") -> None:
+    panels, total, page = await manager.page(page, _PAGE_SIZE)
+    rows = []
+    summary = [f"🖥 مدیریت پنل‌ها ({total})"]
+    if notice:
+        summary.append(notice)
+    if not panels:
+        summary.append("پنلی ثبت نشده است.")
+    for panel in panels:
+        summary.append(
+            f"{panel.name} | {panel_label(panel.panel_type, panel.panel_version)}\n"
+            f"{STATUS_TEXT[PanelHealth(panel.status)]}\n"
+            f"آخرین بررسی: {time_text(panel.last_checked_at, timezone)}\n"
+            f"آخرین اتصال موفق: {time_text(panel.last_online_at, timezone)}"
+        )
+        rows.append([action(f"📋 {panel.name}", "detail", panel.id)])
+        rows.extend(_panel_buttons(panel.id))
+    nav = []
+    if page > 0:
+        nav.append(action("◀️ قبلی", "list", page - 1))
+    if (page + 1) * _PAGE_SIZE < total:
+        nav.append(action("بعدی ▶️", "list", page + 1))
+    if nav:
+        rows.append(nav)
+    rows.extend([[action("🔄 به‌روزرسانی وضعیت همه", "refresh")], [action("↩️ منوی اصلی", "home")]])
+    await render(message, "\n\n".join(summary), menu(*rows), screen=message.message_id)
+
+
+async def _show_detail(message: Message, manager: PanelManager, panel_id: int, timezone: ZoneInfo, *, notice="") -> None:
+    panel, prices = await manager.panel(panel_id)
+    text = (
+        f"📋 {panel.name}\n"
+        f"{panel_label(panel.panel_type, panel.panel_version)}\n"
+        f"{STATUS_TEXT[PanelHealth(panel.status)]}\n"
+        f"آخرین بررسی: {time_text(panel.last_checked_at, timezone)}\n"
+        f"آخرین اتصال موفق: {time_text(panel.last_online_at, timezone)}\n"
+        f"آدرس: {panel.base_url}\n\n"
+        + "\n".join(f"تعرفه {number}: {price:,} تومان" if price else f"تعرفه {number}: غیرفعال"
+                    for number, price in enumerate(prices, start=1))
+    )
+    if notice:
+        text += f"\n\n{notice}"
+    await render(message, text, menu(*_panel_buttons(panel_id), [action("↩️ مدیریت پنل‌ها", "list")]),
+                 screen=message.message_id)
+
+
+def make_panel_router(*, timezone: ZoneInfo) -> Router:
+    router = Router(name="panel-management")
+
+    @router.message(Command("cancel"))
+    async def cancel(message: Message, state: FSMContext) -> None:
+        await state.clear()
+        await render(message, "عملیات لغو شد.", main_menu())
+
+    @router.callback_query(RemovePanel.filter())
+    async def confirm_removal(
+        callback: CallbackQuery, callback_data: RemovePanel, state: FSMContext, panel_manager: PanelManager
+    ) -> None:
+        data = await state.get_data()
+        pending = data.get("pending_removal")
+        if pending is None or callback_data.nonce != pending[0] or callback.message.message_id != pending[1]:
+            await callback.answer("این تأیید دیگر معتبر نیست.", show_alert=True)
+            return
+        message = await answer_callback(callback)
+        await panel_manager.delete(pending[2])
+        await state.clear()
+        await _show_list(message, panel_manager, 0, timezone, notice="پنل از فهرست محلی ربات حذف شد.")
+
+    @router.callback_query(PanelAction.filter())
+    async def panel_action(
+        callback: CallbackQuery, callback_data: PanelAction, state: FSMContext, panel_manager: PanelManager
+    ) -> None:
+        message = await answer_callback(callback)
+        operation, item = callback_data.action, callback_data.item
+        await state.clear()
+        match operation:
+            case "home":
+                await render(message, "منوی اصلی", main_menu(), screen=message.message_id)
+            case "list":
+                await _show_list(message, panel_manager, item, timezone)
+            case "add":
+                await show_step(message, state, PanelForm(message.message_id))
+            case "detail":
+                await _show_detail(message, panel_manager, item, timezone)
+            case "edit":
+                original = await panel_manager.edit_snapshot(item)
+                await show_step(message, state, PanelForm.from_edit(message.message_id, original))
+            case "remove":
+                panel, _ = await panel_manager.panel(item)
+                nonce = secrets.token_hex(5)
+                screen = await render(
+                    message, f"پنل «{panel.name}» از فهرست ربات حذف شود؟",
+                    menu(
+                        [InlineKeyboardButton(text="🗑 تأیید حذف", callback_data=RemovePanel(nonce=nonce).pack())],
+                        [action("✖️ لغو", "detail", item)],
+                    ),
+                    screen=message.message_id,
+                )
+                await state.set_data({"pending_removal": (nonce, screen, panel)})
+            case "check":
+                result = await panel_manager.check_saved(item)
+                if result.needs_2fa:
+                    await start_manual_code(message, state, item, result)
+                else:
+                    await _show_detail(message, panel_manager, item, timezone,
+                                       notice=f"نتیجهٔ تست: {STATUS_TEXT[result.status]}\n{result.error or ''}")
+            case "refresh":
+                await render(message, "در حال بررسی اتصال پنل‌ها…", screen=message.message_id)
+                counts = await panel_manager.refresh_all()
+                notice = "\n".join(f"{STATUS_TEXT[status]}: {count}" for status, count in counts.items())
+                await _show_list(message, panel_manager, 0, timezone, notice=notice)
+            case "stats":
+                counts = await panel_manager.status_counts()
+                lines = [f"پنل‌های ثبت‌شده: {sum(counts.values())}"]
+                lines.extend(f"{STATUS_TEXT[status]}: {counts[status]}" for status in PanelHealth)
+                await render(message, "📈 آمار کلی\n\n" + "\n".join(lines),
+                             menu([action("↩️ منوی اصلی", "home")]), screen=message.message_id)
+            case "traffic" | "cost" | "settings":
+                text = {
+                    "traffic": "گزارش حجم مصرفی در مرحلهٔ گزارش‌گیری اضافه می‌شود.",
+                    "cost": "محاسبهٔ هزینه در مرحلهٔ تعرفه‌ها اضافه می‌شود.",
+                    "settings": f"منطقهٔ زمانی نمایش: {timezone.key}\nویرایش تنظیمات در مرحلهٔ پایش اضافه می‌شود.",
+                }[operation]
+                back = action("↩️ جزئیات پنل", "detail", item) if item else action("↩️ منوی اصلی", "home")
+                await render(message, text, menu([back]), screen=message.message_id)
+
+    @router.error(ExceptionTypeFilter(PanelChanged, CredentialProtectionError, SQLAlchemyError))
+    async def management_error(event: ErrorEvent, state: FSMContext) -> None:
+        await state.clear()
+        if event.update.callback_query:
+            message = event.update.callback_query.message
+            screen = message.message_id if isinstance(message, Message) else None
+        else:
+            message = event.update.message
+            screen = None
+        if isinstance(message, Message):
+            text = ("پنل حذف شده یا تنظیمات آن تغییر کرده است. دوباره از فهرست انتخاب کنید."
+                    if isinstance(event.exception, PanelChanged) else "دسترسی به داده‌های محلی پنل ممکن نشد.")
+            await render(message, text, menu([action("↩️ مدیریت پنل‌ها", "list")]), screen=screen)
+
+    router.include_router(make_form_router())
+    return router

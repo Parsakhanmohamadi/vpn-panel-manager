@@ -1,0 +1,282 @@
+import asyncio
+from dataclasses import replace
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+from aiogram import Bot
+from aiogram.methods import DeleteMessage, EditMessageText, SendMessage
+from aiogram.types import Message, Update, User
+from pydantic import SecretStr
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.bot import create_dispatcher
+from app.database.migrate import upgrade_database
+from app.database.models import Tariff, TrafficSource
+from app.database.repositories.panels import PanelCredentials
+from app.database.session import make_engine
+from app.panels.base import AuthenticationFailed, PanelHealth, PanelUnavailable, TwoFactorRequired
+from app.services.panel_manager import Connection, PanelChanged, PanelInput, PanelManager
+from app.services.security import CredentialCipher, initialize_key_file
+
+BOT_TOKEN = "123456:example-token-for-tests"
+
+
+class MockAdapter:
+    def __init__(self, base_url, password):
+        self.base_url = base_url
+        self.password = password
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return None
+
+    async def authenticate(self, *, two_factor_code=None):
+        if "offline" in self.base_url:
+            raise PanelUnavailable("پنل در دسترس نیست.")
+        if self.password == SecretStr("invalid"):
+            raise AuthenticationFailed("اطلاعات ورود رد شد.")
+        if "two-factor" in self.base_url and two_factor_code != SecretStr("123456"):
+            raise TwoFactorRequired("کد ورود لازم است.")
+
+    async def get_outbounds(self):
+        return ("retained",)
+
+
+@pytest_asyncio.fixture
+async def manager(tmp_path):
+    key = tmp_path / "key"
+    initialize_key_file(key)
+    db = tmp_path / "panels.sqlite3"
+    await asyncio.to_thread(upgrade_database, db)
+    engine = make_engine(db)
+    try:
+        yield PanelManager(
+            async_sessionmaker(engine, expire_on_commit=False), CredentialCipher(key),
+            adapter_factory=lambda _type, _version, url, _username, password, **kwargs: MockAdapter(url, password),
+        )
+    finally:
+        await engine.dispose()
+
+
+def draft(name="Germany", url="https://panel.example/custom/"):
+    return PanelInput(
+        name, Connection("sanaei", "2.9.4", url, PanelCredentials(SecretStr("example-user"), SecretStr("pw-example"))),
+        (1200, 0, 0),
+    )
+
+
+async def seed(manager, value):
+    checked = await manager.check(value.connection)
+    return await manager.save(value, checked)
+
+
+class TelegramFixture:
+    def __init__(self, dispatcher, bot, user_id=101):
+        self.dispatcher = dispatcher
+        self.bot = bot
+        self.user_id = user_id
+        self.user = {"id": user_id, "first_name": "Test", "is_bot": False}
+        self.sender = {"id": bot.id, "first_name": "Bot", "is_bot": True}
+        self.update_id = 0
+        self.screen = None
+        self.events = []
+        self.last = None
+
+    def message(self, message_id, text, *, sender=None):
+        return {
+            "message_id": message_id, "date": 1700000000,
+            "chat": {"id": self.user_id, "type": "private"}, "from": sender or self.user, "text": text,
+        }
+
+    async def send_request(self, _bot, method, **_kwargs):
+        self.events.append(method)
+        if isinstance(method, SendMessage):
+            self.screen = 1000 + self.update_id
+            self.last = method
+            return Message.model_validate(self.message(self.screen, method.text, sender=self.sender), context={"bot": self.bot})
+        if isinstance(method, EditMessageText):
+            self.last = method
+        return True
+
+    async def _feed(self, **payload):
+        self.update_id += 1
+        await self.dispatcher.feed_update(self.bot, Update.model_validate({"update_id": self.update_id, **payload}))
+
+    async def text(self, value):
+        await self._feed(message=self.message(5000 + self.update_id, value))
+
+    def button(self, text):
+        for row in self.last.reply_markup.inline_keyboard:
+            for button in row:
+                if button.text == text:
+                    return button.callback_data
+        raise AssertionError(f"Button missing: {text}")
+
+    async def callback(self, data):
+        await self._feed(callback_query={
+            "id": f"query-{self.update_id}", "chat_instance": "chat", "from": self.user, "data": data,
+            "message": self.message(self.screen, "Panel", sender=self.sender),
+        })
+
+    async def press(self, label):
+        await self.callback(self.button(label))
+
+
+@pytest_asyncio.fixture
+async def telegram(manager, monkeypatch):
+    async with Bot(BOT_TOKEN) as bot:
+        telegram_fixture = TelegramFixture(create_dispatcher(frozenset({101}), panel_manager=manager), bot)
+        monkeypatch.setattr(bot, "me", AsyncMock(return_value=User(id=bot.id, first_name="Bot", is_bot=True)))
+        monkeypatch.setattr(bot.session, "make_request", telegram_fixture.send_request)
+        yield telegram_fixture
+
+
+@pytest.mark.asyncio
+async def test_telegram_add_tests_2fa_then_saves_only_after_confirmation(telegram, manager):
+    await telegram.text("/start")
+    await telegram.press("➕ افزودن پنل")
+    await telegram.press("ثنایی ۲.۹.۴")
+    await telegram.text("bad-address")
+    assert "آدرس کامل" in telegram.last.text
+    await telegram.text("https://two-factor.example/custom/")
+    await telegram.text("example-user")
+    await telegram.text("pw-example")
+    await telegram.text("Germany")
+    await telegram.text("۱۲۰۰")
+    await telegram.press("رد کردن")
+    await telegram.text("٠")
+    assert "شش‌رقمی" in telegram.last.text
+    await telegram.text("۱۲۳۴۵۶")
+    assert "اتصال تأیید شد" in telegram.last.text
+    assert (await manager.page(0, 4))[1] == 0
+    confirmation = telegram.button("✅ تأیید و ذخیره")
+    await telegram.callback(confirmation)
+    assert (await manager.page(0, 4))[1] == 1
+    await telegram.callback(confirmation)
+    panels, total, _ = await manager.page(0, 4)
+    assert total == 1 and panels[0].status == "online"
+    assert (await manager.panel(panels[0].id))[1] == (1200, 0, 0)
+    assert sum(isinstance(method, DeleteMessage) for method in telegram.events) == 3
+    for method in telegram.events:
+        if isinstance(method, (SendMessage, EditMessageText)):
+            assert "pw-example" not in method.text and "۱۲۳۴۵۶" not in method.text
+
+
+@pytest.mark.asyncio
+async def test_telegram_invalid_connection_edit_preserves_saved_data_and_delete_needs_confirmation(telegram, manager):
+    panel_id = await seed(manager, draft())
+    await telegram.text("/start")
+    await telegram.press("🖥 مدیریت پنل‌ها")
+    await telegram.press("📋 Germany")
+    await telegram.press("✏️ ویرایش")
+    await telegram.press("آدرس کامل پنل")
+    await telegram.text("https://offline.example/")
+    await telegram.press("بررسی و ادامه")
+    assert "آفلاین" in telegram.last.text
+    assert (await manager.panel(panel_id))[0].base_url == draft().connection.base_url
+    await telegram.press("اصلاح اطلاعات")
+    await telegram.press("آدرس کامل پنل")
+    await telegram.text("https://new.example/path/")
+    await telegram.press("بررسی و ادامه")
+    assert (await manager.panel(panel_id))[0].base_url == draft().connection.base_url
+    await telegram.press("✅ تأیید و ذخیره")
+    assert (await manager.panel(panel_id))[0].base_url == "https://new.example/path/"
+    await telegram.press("📋 جزئیات پنل")
+    await telegram.press("🗑 حذف")
+    assert "Germany" in telegram.last.text
+    abandoned = telegram.button("🗑 تأیید حذف")
+    await telegram.press("✖️ لغو")
+    await telegram.callback(abandoned)
+    assert (await manager.page(0, 4))[1] == 1
+    await telegram.press("🗑 حذف")
+    await telegram.press("🗑 تأیید حذف")
+    assert (await manager.page(0, 4))[1] == 0
+
+
+@pytest.mark.asyncio
+async def test_telegram_pagination_and_refresh_preserve_other_panels_when_one_is_offline(telegram, manager, monkeypatch):
+    address = "https://first.example/"
+    panel_id = await seed(manager, draft(name="Panel 0", url=address))
+    for number in range(1, 5):
+        await seed(manager, draft(name=f"Panel {number}"))
+    authenticate = MockAdapter.authenticate
+
+    async def simulate_outage(self, **kwargs):
+        if self.base_url == address:
+            raise PanelUnavailable("پنل در دسترس نیست.")
+        await authenticate(self, **kwargs)
+
+    monkeypatch.setattr(MockAdapter, "authenticate", simulate_outage)
+    await telegram.text("/start")
+    await telegram.press("🖥 مدیریت پنل‌ها")
+    assert "Panel 4" not in telegram.last.text
+    await telegram.press("بعدی ▶️")
+    assert "Panel 4" in telegram.last.text
+    await telegram.press("🔄 به‌روزرسانی وضعیت همه")
+    assert "🟢 آنلاین: 4" in telegram.last.text and "🔴 آفلاین: 1" in telegram.last.text
+    stored, _ = await manager.panel(panel_id)
+    assert stored.status == "offline"
+    assert stored.last_checked_at > stored.last_online_at
+
+
+@pytest.mark.asyncio
+async def test_edit_revalidates_saved_sources_and_conflicting_updates_are_not_overwritten(manager):
+    panel_id = await seed(manager, draft())
+    async with manager.sessions.begin() as session:
+        session.add_all([
+            TrafficSource(panel_id=panel_id, source_type="outbound", source_identifier=tag, source_display_name=tag)
+            for tag in ("retained", "removed")
+        ])
+    original = await manager.edit_snapshot(panel_id)
+    modified = replace(original.data, connection=replace(original.data.connection, panel_version="3.4.2"))
+    verified = await manager.check(modified.connection, sources=original.sources)
+    await manager.save(modified, verified, original=original)
+    fresh = await manager.edit_snapshot(panel_id)
+    assert fresh.sources == frozenset({("outbound", "retained")})
+    with pytest.raises(PanelChanged):
+        await manager.save(replace(original.data, name="Stale"), None, original=original)
+    with pytest.raises(PanelChanged):
+        await manager.delete(original.panel)
+    await manager.delete(fresh.panel)
+    async with manager.sessions() as session:
+        assert not (await session.scalars(select(Tariff))).all()
+        assert not (await session.scalars(select(TrafficSource))).all()
+
+
+@pytest.mark.asyncio
+async def test_failed_add_can_be_corrected_and_cancelled_without_creating_a_panel(telegram, manager):
+    await telegram.text("/start")
+    await telegram.press("➕ افزودن پنل")
+    await telegram.press("ثنایی ۲.۹.۴")
+    for value in ("https://panel.example/", "example-user", "invalid", "Panel"):
+        await telegram.text(value)
+    for _ in range(3):
+        await telegram.press("رد کردن")
+    assert "خطای احراز هویت" in telegram.last.text
+    assert (await manager.page(0, 4))[1] == 0
+    await telegram.press("اصلاح اطلاعات")
+    await telegram.press("رمز پنل")
+    await telegram.text("pw-example")
+    await telegram.press("بررسی و ادامه")
+    assert "اتصال تأیید شد" in telegram.last.text
+    await telegram.text("/cancel")
+    assert (await manager.page(0, 4))[1] == 0
+    assert telegram.button("➕ افزودن پنل")
+
+
+@pytest.mark.asyncio
+async def test_manual_check_accepts_interactive_two_factor(telegram, manager):
+    value = draft(url="https://two-factor.example/")
+    panel_id = await manager.save(value, await manager.check(value.connection, code=SecretStr("123456")))
+    await telegram.text("/start")
+    await telegram.press("🖥 مدیریت پنل‌ها")
+    await telegram.press("🔄 تست اتصال")
+    assert "شش‌رقمی" in telegram.last.text
+    await telegram.text("۱۲۳۴۵۶")
+    assert "آنلاین" in telegram.last.text
+    assert (await manager.panel(panel_id))[0].status == "online"
+    assert isinstance(telegram.events[-2], DeleteMessage)

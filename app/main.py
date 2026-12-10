@@ -51,7 +51,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if settings.bot_token is None or not settings.authorized_user_ids:
             parser.exit(2, "برای اجرای ربات، توکن تلگرام و دست‌کم یک آیدی مجاز را تنظیم کنید.\n")
         try:
-            asyncio.run(run_bot(settings.bot_token.get_secret_value(), settings.authorized_user_ids))
+            asyncio.run(run_bot(settings.bot_token.get_secret_value(), settings.authorized_user_ids, settings))
+        except (CredentialProtectionError, SQLAlchemyError, OSError):
+            parser.exit(1, "دسترسی به کلید یا دیتابیس ممکن نیست. آماده‌سازی محلی را بررسی کنید.\n")
         except (TelegramAPIError, TokenValidationError):
             parser.exit(1, "راه‌اندازی ربات تلگرام ناموفق بود. توکن و اتصال را بررسی کنید.\n")
     return 0

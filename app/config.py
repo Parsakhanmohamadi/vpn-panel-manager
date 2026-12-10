@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     bot_token: SecretStr | None = None
     authorized_user_ids: Annotated[frozenset[PositiveInt], NoDecode] = frozenset()
     encryption_key_file: Path = Path("secrets/panel.key")
+    private_networks: Annotated[tuple[str, ...], NoDecode] = ()
+    ca_file: Path | None = None
     database_path: Path = Path("data/vpn-panel-manager.sqlite3")
     display_timezone: str = "UTC"
     traffic_unit_mode: TrafficUnitMode = TrafficUnitMode.DECIMAL
@@ -60,6 +62,18 @@ class Settings(BaseSettings):
         if not all(part.isdecimal() for part in ids):
             raise ValueError("Expected comma-separated numeric Telegram user IDs")
         return [int(part) for part in ids]
+
+    @field_validator("private_networks", mode="before")
+    @classmethod
+    def parse_private_networks(cls, value: object) -> object:
+        return tuple(part.strip() for part in value.split(",") if part.strip()) if isinstance(value, str) else value
+
+    @field_validator("ca_file", mode="before")
+    @classmethod
+    def parse_ca_file(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("database_path", "encryption_key_file", mode="before")
     @classmethod

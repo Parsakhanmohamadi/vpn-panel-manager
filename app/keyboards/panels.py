@@ -1,0 +1,29 @@
+from aiogram.filters.callback_data import CallbackData
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+
+class PanelAction(CallbackData, prefix="pn"):
+    action: str
+    item: int = 0
+
+
+class FormAction(CallbackData, prefix="pf"):
+    nonce: str
+    action: str
+    value: str = ""
+
+
+def action(text: str, name: str, item: int = 0) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=PanelAction(action=name, item=item).pack())
+
+
+def menu(*rows: list[InlineKeyboardButton]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=list(rows))
+
+
+def main_menu() -> InlineKeyboardMarkup:
+    return menu(
+        [action("➕ افزودن پنل", "add"), action("🖥 مدیریت پنل‌ها", "list")],
+        [action("📊 حجم مصرفی", "traffic"), action("💰 محاسبه هزینه مصرف", "cost")],
+        [action("📈 آمار کلی", "stats"), action("⚙️ تنظیمات", "settings")],
+    )

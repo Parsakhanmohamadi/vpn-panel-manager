@@ -1,12 +1,15 @@
 from dataclasses import dataclass
+from datetime import datetime
 
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.models import Panel
+from app.database.models import Panel, Tariff, TrafficSource
 from app.panels.urls import validate_panel_base_url
 from app.services.security import CredentialCipher
+
+TARIFF_NAMES = ("تعرفه اول", "تعرفه دوم", "تعرفه سوم")
 
 
 @dataclass(frozen=True)
@@ -31,11 +34,7 @@ class PanelRepository:
     ) -> Panel:
         panel = Panel(
             name=name,
-            panel_type=panel_type,
-            panel_version=panel_version,
-            base_url=validate_panel_base_url(base_url),
-            encrypted_username=self.cipher.encrypt(credentials.username),
-            encrypted_password=self.cipher.encrypt(credentials.password),
+            **self.connection_values(panel_type, panel_version, base_url, credentials),
         )
         self.session.add(panel)
         await self.session.flush()
@@ -49,3 +48,81 @@ class PanelRepository:
         if row is None:
             return None
         return PanelCredentials(self.cipher.decrypt(row.encrypted_username), self.cipher.decrypt(row.encrypted_password))
+
+    async def get(self, panel_id: int) -> Panel | None:
+        return await self.session.get(Panel, panel_id)
+
+    async def count(self) -> int:
+        return await self.session.scalar(select(func.count()).select_from(Panel)) or 0
+
+    async def list(self, *, offset: int = 0, limit: int | None = None) -> list[Panel]:
+        query = select(Panel).order_by(Panel.id).offset(offset).limit(limit)
+        return list(await self.session.scalars(query))
+
+    async def tariffs(self, panel_id: int) -> tuple[int, int, int]:
+        records = await self.session.scalars(select(Tariff).where(Tariff.panel_id == panel_id))
+        prices = [0, 0, 0]
+        for record in records:
+            prices[record.tariff_number - 1] = record.price_per_gb if record.is_enabled else 0
+        return prices[0], prices[1], prices[2]
+
+    async def set_tariffs(self, panel_id: int, values: tuple[int, int, int]) -> None:
+        records = await self.session.scalars(select(Tariff).where(Tariff.panel_id == panel_id))
+        existing = {record.tariff_number: record for record in records}
+        for number, (price, default_name) in enumerate(zip(values, TARIFF_NAMES, strict=True), start=1):
+            record = existing.get(number)
+            if record is None:
+                record = Tariff(panel_id=panel_id, tariff_number=number, tariff_name=default_name)
+                self.session.add(record)
+            record.price_per_gb = price
+            record.is_enabled = price > 0
+
+    async def sources(self, panel_id: int) -> frozenset[tuple[str, str]]:
+        rows = await self.session.execute(
+            select(TrafficSource.source_type, TrafficSource.source_identifier).where(TrafficSource.panel_id == panel_id)
+        )
+        return frozenset((row.source_type, row.source_identifier) for row in rows)
+
+    async def keep_sources(self, panel_id: int, valid: frozenset[tuple[str, str]]) -> None:
+        query = delete(TrafficSource).where(TrafficSource.panel_id == panel_id)
+        if valid:
+            query = query.where(tuple_(TrafficSource.source_type, TrafficSource.source_identifier).not_in(valid))
+        await self.session.execute(query)
+
+    async def update_settings(self, panel: Panel, *, name: str, connection: dict) -> bool:
+        result = await self.session.execute(
+            update(Panel).where(self._revision(panel)).values(name=name, **connection)
+        )
+        return bool(result.rowcount)
+
+    async def delete(self, panel: Panel) -> bool:
+        result = await self.session.execute(delete(Panel).where(self._revision(panel)))
+        return bool(result.rowcount)
+
+    async def update_check(self, panel: Panel, *, status: str, checked_at: datetime, error: str | None) -> bool:
+        values = {
+            "status": status, "last_checked_at": checked_at, "last_error": error, "updated_at": Panel.updated_at
+        }
+        if status == "online":
+            values["last_online_at"] = checked_at
+        result = await self.session.execute(
+            update(Panel)
+            .where(self._revision(panel), or_(Panel.last_checked_at.is_(None), Panel.last_checked_at <= checked_at))
+            .values(**values)
+        )
+        return bool(result.rowcount)
+
+    def connection_values(
+        self, panel_type: str, panel_version: str, base_url: str, credentials: PanelCredentials
+    ) -> dict:
+        return {
+            "panel_type": panel_type,
+            "panel_version": panel_version,
+            "base_url": validate_panel_base_url(base_url),
+            "encrypted_username": self.cipher.encrypt(credentials.username),
+            "encrypted_password": self.cipher.encrypt(credentials.password),
+        }
+
+    @staticmethod
+    def _revision(panel: Panel):
+        return and_(Panel.id == panel.id, Panel.created_at == panel.created_at, Panel.updated_at == panel.updated_at)
