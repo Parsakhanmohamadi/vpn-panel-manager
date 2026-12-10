@@ -76,3 +76,33 @@ def test_check_does_not_display_invalid_value(monkeypatch, capsys):
     output = capsys.readouterr().err
     assert "VPN_PANEL_REQUEST_TIMEOUT" in output
     assert "secret-marker" not in output
+
+
+def test_settings_parse_numeric_telegram_allowlist(monkeypatch):
+    monkeypatch.setenv("VPN_PANEL_AUTHORIZED_USER_IDS", "101, ۲۰۲,101")
+    monkeypatch.setenv("VPN_PANEL_BOT_TOKEN", "  123456:example-token  ")
+
+    settings = Settings()
+
+    assert settings.authorized_user_ids == frozenset({101, 202})
+    assert settings.bot_token is not None
+    assert settings.bot_token.get_secret_value() == "123456:example-token"
+    assert "example-token" not in repr(settings)
+
+
+@pytest.mark.parametrize("invalid", ["@admin", "0", "100,", "1e2"])
+def test_settings_reject_invalid_telegram_allowlists(monkeypatch, invalid):
+    monkeypatch.setenv("VPN_PANEL_AUTHORIZED_USER_IDS", invalid)
+
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_bot_requires_explicit_token_and_allowlist(capsys, monkeypatch):
+    monkeypatch.setenv("VPN_PANEL_BOT_TOKEN", "123456:example-token")
+
+    with pytest.raises(SystemExit) as result:
+        main(["--run"])
+
+    assert result.value.code == 2
+    assert "example-token" not in capsys.readouterr().err

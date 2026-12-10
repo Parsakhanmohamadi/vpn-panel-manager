@@ -1,0 +1,107 @@
+from datetime import UTC, datetime
+
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, LargeBinary, String, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class UTCDateTime(TypeDecorator[datetime]):
+    """Persist UTC in SQLite and return timezone-aware datetimes."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("A timezone-aware datetime is required")
+        return value.astimezone(UTC).replace(tzinfo=None)
+
+    def process_result_value(self, value: datetime | None, dialect) -> datetime | None:
+        return value.replace(tzinfo=UTC) if value is not None else None
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Panel(Base):
+    __tablename__ = "panels"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('online', 'offline', 'authentication_failed', 'timeout', 'unknown')",
+            name="ck_panels_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    panel_type: Mapped[str]
+    panel_version: Mapped[str]
+    base_url: Mapped[str]
+    encrypted_username: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    encrypted_password: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    status: Mapped[str] = mapped_column(String, default="unknown")
+    last_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    last_online_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    last_error: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
+
+
+class Tariff(Base):
+    __tablename__ = "tariffs"
+    __table_args__ = (
+        UniqueConstraint("panel_id", "tariff_number", name="uq_tariffs_panel_number"),
+        CheckConstraint("tariff_number BETWEEN 1 AND 3", name="ck_tariffs_number"),
+        CheckConstraint("price_per_gb >= 0", name="ck_tariffs_price"),
+        CheckConstraint("is_enabled = 0 OR price_per_gb > 0", name="ck_tariffs_enabled_price"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    panel_id: Mapped[int] = mapped_column(ForeignKey("panels.id", ondelete="CASCADE"))
+    tariff_number: Mapped[int]
+    tariff_name: Mapped[str]
+    price_per_gb: Mapped[int]
+    is_enabled: Mapped[bool] = mapped_column(default=False)
+
+
+class TrafficSource(Base):
+    __tablename__ = "traffic_sources"
+    __table_args__ = (
+        UniqueConstraint("panel_id", "source_type", "source_identifier", name="uq_traffic_sources_identity"),
+        CheckConstraint("source_type IN ('outbound', 'admin')", name="ck_traffic_sources_type"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    panel_id: Mapped[int] = mapped_column(ForeignKey("panels.id", ondelete="CASCADE"))
+    source_type: Mapped[str]
+    source_identifier: Mapped[str]
+    source_display_name: Mapped[str]
+    is_enabled: Mapped[bool] = mapped_column(default=True)
+
+
+class BotSetting(Base):
+    __tablename__ = "bot_settings"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_bot_settings_singleton"),
+        CheckConstraint("monitoring_interval > 0", name="ck_bot_settings_monitoring_interval"),
+        CheckConstraint("traffic_unit_mode IN ('decimal', 'binary')", name="ck_bot_settings_unit_mode"),
+        CheckConstraint("request_timeout > 0", name="ck_bot_settings_request_timeout"),
+        CheckConstraint("max_concurrent_requests > 0", name="ck_bot_settings_concurrency"),
+        CheckConstraint("failure_threshold > 0", name="ck_bot_settings_failure_threshold"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, default=1)
+    monitoring_interval: Mapped[int]
+    notifications_enabled: Mapped[bool]
+    traffic_unit_mode: Mapped[str]
+    request_timeout: Mapped[float]
+    max_concurrent_requests: Mapped[int]
+    failure_threshold: Mapped[int]
+    display_timezone: Mapped[str]

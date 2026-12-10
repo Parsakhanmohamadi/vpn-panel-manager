@@ -1,9 +1,10 @@
 from enum import StrEnum
 from pathlib import Path
+from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, PositiveInt, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, PositiveInt, SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class TrafficUnitMode(StrEnum):
@@ -20,6 +21,9 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
     )
 
+    bot_token: SecretStr | None = None
+    authorized_user_ids: Annotated[frozenset[PositiveInt], NoDecode] = frozenset()
+    encryption_key_file: Path = Path("secrets/panel.key")
     database_path: Path = Path("data/vpn-panel-manager.sqlite3")
     display_timezone: str = "UTC"
     traffic_unit_mode: TrafficUnitMode = TrafficUnitMode.DECIMAL
@@ -38,9 +42,28 @@ class Settings(BaseSettings):
             raise ValueError("Expected an IANA time zone name") from error
         return value
 
-    @field_validator("database_path", mode="before")
+    @field_validator("bot_token", mode="before")
     @classmethod
-    def validate_database_path(cls, value: object) -> object:
+    def normalize_bot_token(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+    @field_validator("authorized_user_ids", mode="before")
+    @classmethod
+    def parse_authorized_user_ids(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        if not value.strip():
+            return frozenset()
+        ids = [part.strip() for part in value.split(",")]
+        if not all(part.isdecimal() for part in ids):
+            raise ValueError("Expected comma-separated numeric Telegram user IDs")
+        return [int(part) for part in ids]
+
+    @field_validator("database_path", "encryption_key_file", mode="before")
+    @classmethod
+    def validate_file_path(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
-            raise ValueError("Expected a database file path")
+            raise ValueError("Expected a file path")
         return value
