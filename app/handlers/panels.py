@@ -14,6 +14,7 @@ from app.handlers.multi_panel_traffic import make_multi_panel_router, start_mult
 from app.handlers.outbound_traffic import make_outbound_router, start_outbound_report
 from app.handlers.panel_form import PanelForm, make_form_router, panel_label, show_step, start_manual_code
 from app.handlers.panel_ui import answer_callback, render, time_text
+from app.handlers.pricing import make_pricing_router, start_tariff_settings
 from app.handlers.traffic_ui import show_traffic_modes, show_traffic_panels
 from app.keyboards.panels import PanelAction, action, main_menu, menu
 from app.panels.base import PanelHealth
@@ -31,7 +32,8 @@ def _panel_buttons(panel_id: int) -> list[list[InlineKeyboardButton]]:
     return [
         [action("📊 مصرف", "traffic", panel_id), action("💰 هزینه", "cost", panel_id),
          action("🔄 تست اتصال", "check", panel_id)],
-        [action("✏️ ویرایش", "edit", panel_id), action("🗑 حذف", "remove", panel_id)],
+        [action("✏️ ویرایش", "edit", panel_id), action("🏷 تعرفه‌ها", "tariffs", panel_id),
+         action("🗑 حذف", "remove", panel_id)],
     ]
 
 
@@ -152,25 +154,28 @@ def make_panel_router(*, timezone: ZoneInfo, traffic_unit_mode: TrafficUnitMode 
                 lines.extend(f"{STATUS_TEXT[status]}: {counts[status]}" for status in PanelHealth)
                 await render(message, "📈 آمار کلی\n\n" + "\n".join(lines),
                              menu([action("↩️ منوی اصلی", "home")]), screen=message.message_id)
-            case "traffic" if item:
+            case "traffic" | "cost" if item:
                 panel, _ = await panel_manager.panel(item)
                 if panel.panel_type == "pasarguard":
-                    await start_admin_report(message, state, panel, panel_manager)
+                    await start_admin_report(message, state, panel, panel_manager, for_cost=operation == "cost")
                 else:
-                    await start_outbound_report(message, state, panel, panel_manager, traffic_unit_mode, timezone)
-            case "traffic":
-                await show_traffic_modes(message)
-            case "traffic_page":
-                await show_traffic_panels(message, panel_manager, item)
-            case "traffic_multi" | "traffic_all":
-                await start_multi_panel_report(message, state, panel_manager, all_panels=operation == "traffic_all")
-            case "cost" | "settings":
-                text = {
-                    "cost": "محاسبهٔ هزینه در مرحلهٔ تعرفه‌ها اضافه می‌شود.",
-                    "settings": f"منطقهٔ زمانی نمایش: {timezone.key}\nویرایش تنظیمات در مرحلهٔ پایش اضافه می‌شود.",
-                }[operation]
-                back = action("↩️ جزئیات پنل", "detail", item) if item else action("↩️ منوی اصلی", "home")
-                await render(message, text, menu([back]), screen=message.message_id)
+                    await start_outbound_report(
+                        message, state, panel, panel_manager, traffic_unit_mode, timezone, for_cost=operation == "cost",
+                    )
+            case "traffic" | "cost":
+                await show_traffic_modes(message, for_cost=operation == "cost")
+            case "traffic_page" | "cost_page":
+                await show_traffic_panels(message, panel_manager, item, for_cost=operation == "cost_page")
+            case "traffic_multi" | "traffic_all" | "cost_multi" | "cost_all":
+                await start_multi_panel_report(
+                    message, state, panel_manager, all_panels=operation.endswith("_all"),
+                    for_cost=operation.startswith("cost_"),
+                )
+            case "tariffs":
+                await start_tariff_settings(message, state, panel_manager, item, traffic_unit_mode)
+            case "settings":
+                text = f"منطقهٔ زمانی نمایش: {timezone.key}\nویرایش تنظیمات در مرحلهٔ پایش اضافه می‌شود."
+                await render(message, text, menu([action("↩️ منوی اصلی", "home")]), screen=message.message_id)
 
     @router.error(ExceptionTypeFilter(PanelChanged, CredentialProtectionError, SQLAlchemyError))
     async def management_error(event: ErrorEvent, state: FSMContext) -> None:
@@ -190,4 +195,5 @@ def make_panel_router(*, timezone: ZoneInfo, traffic_unit_mode: TrafficUnitMode 
     router.include_router(make_outbound_router(mode=traffic_unit_mode, timezone=timezone))
     router.include_router(make_admin_traffic_router(mode=traffic_unit_mode, timezone=timezone))
     router.include_router(make_multi_panel_router(mode=traffic_unit_mode, timezone=timezone))
+    router.include_router(make_pricing_router(mode=traffic_unit_mode, timezone=timezone))
     return router

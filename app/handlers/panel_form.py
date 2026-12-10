@@ -15,6 +15,7 @@ from app.panels.urls import validate_panel_base_url
 from app.services.panel_manager import (
     PANEL_KINDS, STATUS_TEXT, Connection, ConnectionCheck, EditSnapshot, PanelChanged, PanelInput, PanelManager,
 )
+from app.services.pricing import parse_tariff_price
 
 _FIELDS = {
     "kind": "نوع و نسخه",
@@ -91,10 +92,7 @@ def panel_label(panel_type: str, version: str) -> str:
 
 def parse_value(step: str, text: str) -> object:
     if step in _PRICES:
-        digits = text.strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
-        if not digits.isascii() or not digits.isdecimal() or len(digits) > 19 or int(digits) > 2**63 - 1:
-            raise ValueError("قیمت را به تومان و به‌صورت عدد صحیح غیرمنفی وارد کنید.")
-        return int(digits)
+        return parse_tariff_price(text)
     if step == "base_url":
         try:
             if len(text.strip()) > 1800:

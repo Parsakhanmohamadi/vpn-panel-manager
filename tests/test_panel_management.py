@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.bot import create_dispatcher
+from app.config import TrafficUnitMode
 from app.database.migrate import upgrade_database
 from app.database.models import Tariff, TrafficSource
 from app.database.repositories.panels import PanelCredentials
@@ -23,6 +24,7 @@ from app.panels.base import (
 )
 from app.services.panel_manager import Connection, PanelChanged, PanelInput, PanelManager
 from app.services.multi_panel_traffic import MultiPanelTrafficService, TrafficSelection
+from app.services.pricing import PanelConsumption, PricingService
 from app.services.security import CredentialCipher, initialize_key_file
 from app.services.traffic_service import TrafficService
 
@@ -779,3 +781,136 @@ async def test_custom_admin_choices_are_independent_and_survive_return_to_panel_
     await telegram.press("✅ دریافت گزارش")
     assert upstream.requests.count((1,)) == upstream.requests.count((2,)) == 2
     assert "مجموع مصرف: 4.00 GB" in telegram.last.text
+
+
+@pytest.mark.asyncio
+async def test_tariff_menu_edits_name_and_price_and_cost_returns_to_outbound_report(telegram, manager, monkeypatch):
+    panel_id = await seed(manager, draft())
+
+    async def get_outbound_traffic(_adapter):
+        return (sample("proxy", 750_000_000, 500_000_000),)
+
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
+    await telegram.text("/start")
+    await telegram.press("🖥 مدیریت پنل‌ها")
+    await telegram.press("🏷 تعرفه‌ها")
+    await telegram.press("نام تعرفه 1")
+    await telegram.text("شبانه")
+    await telegram.press("قیمت تعرفه 2")
+    await telegram.text("-100")
+    assert "غیرمنفی" in telegram.last.text
+    await telegram.text("۲۰۰۰")
+    profile = await PricingService(manager).profile(panel_id)
+    assert [(rate.name, rate.price) for rate in profile.tariffs] == [
+        ("شبانه", 1200), ("تعرفه دوم", 2000), ("تعرفه سوم", None),
+    ]
+    await telegram.press("↩️ جزئیات پنل")
+    await telegram.press("💰 هزینه")
+    await telegram.press("⬜ proxy")
+    await telegram.press("📊 مشاهده گزارش")
+    assert telegram.button("شبانه | 1,200 تومان / GB")
+    assert telegram.button("تعرفه دوم | 2,000 تومان / GB")
+    assert len(telegram.last.reply_markup.inline_keyboard) == 4
+    await telegram.press("همهٔ تعرفه‌های فعال")
+    assert "مجموع هزینه شبانه: 1,500 تومان" in telegram.last.text
+    assert "مجموع هزینه تعرفه دوم: 2,500 تومان" in telegram.last.text
+    assert "تعرفه سوم" not in telegram.last.text
+    await telegram.press("↩️ بازگشت به گزارش مصرف")
+    assert "مجموع مصرف انتخاب‌شده: 1.25 GB" in telegram.last.text
+    await telegram.press("💰 محاسبه هزینه")
+    await telegram.press("شبانه | 1,200 تومان / GB")
+    assert "مجموع هزینه شبانه: 1,500 تومان" in telegram.last.text
+
+
+@pytest.mark.asyncio
+async def test_admin_cost_from_main_menu_uses_binary_tariff_basis(telegram, manager, monkeypatch):
+    await seed(manager, pasar_draft())
+    upstream = MockAdminReports(monkeypatch)
+    upstream.set(1, "account", 1024**3, 70 * 1024**3)
+    telegram.dispatcher = create_dispatcher(
+        frozenset({101}), panel_manager=manager, traffic_unit_mode=TrafficUnitMode.BINARY,
+    )
+    await telegram.text("/start")
+    await telegram.press("💰 محاسبه هزینه مصرف")
+    await telegram.press("محاسبه هزینهٔ یک پنل")
+    await telegram.press("Pasar | پاسارگارد ۵.۶.۰")
+    await telegram.press("📊 گزارش همین ادمین")
+    await telegram.press("تعرفه اول | 1,200 تومان / GiB")
+    assert "مصرف: 1.00 GiB" in telegram.last.text
+    assert "مجموع هزینه تعرفه اول: 1,200 تومان" in telegram.last.text
+    assert "70.00" not in telegram.last.text
+
+
+@pytest.mark.asyncio
+async def test_multi_panel_cost_uses_own_prices_and_marks_missing_traffic_and_rates(telegram, manager, monkeypatch):
+    first = await seed(manager, replace(draft("First", "https://first.example/"), tariffs=(2000, 0, 0)))
+    second = await seed(manager, replace(pasar_draft("Second"), tariffs=(1500, 0, 0)))
+    third = await seed(manager, replace(draft("Third", "https://third.example/"), tariffs=(0, 0, 0)))
+    failed = await seed(manager, draft("Failed", "https://failed.example/"))
+    for panel_id in (first, third, failed):
+        await add_default(manager, panel_id, "outbound", "proxy")
+    await add_default(manager, second, "admin", "2")
+    upstream = MockAdminReports(monkeypatch)
+    upstream.set(2, "admin", 200 * 10**9)
+
+    async def get_outbound_traffic(self):
+        if self.base_url == "https://failed.example/":
+            raise PanelUnavailable("پنل موقتاً در دسترس نیست.")
+        value = 100 if self.base_url == "https://first.example/" else 25
+        return (sample("proxy", value * 10**9, 0),)
+
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
+    await telegram.text("/start")
+    await telegram.press("📊 حجم مصرفی")
+    await telegram.press("دریافت مصرف تمام پنل‌ها")
+    await telegram.press("✅ تأیید و ادامه")
+    await telegram.press("استفاده از پیش‌فرض همهٔ پنل‌ها")
+    await telegram.press("✅ دریافت گزارش")
+    await telegram.press("💰 محاسبه هزینه")
+    await telegram.press("تعرفه اول")
+    assert "مجموع ناقص تعرفه اول: 500,000 تومان" in telegram.last.text
+    assert "هزینه: 200,000 تومان" in telegram.last.text
+    assert "هزینه: 300,000 تومان" in telegram.last.text
+    assert "این تعرفه برای پنل فعال نیست" in telegram.last.text
+    assert "پنل موقتاً در دسترس نیست" in telegram.last.text
+    await telegram.press("↩️ بازگشت به گزارش مصرف")
+    assert "مجموع مصرف پنل‌های دارای اطلاعات معتبر: 325.00 GB" in telegram.last.text
+
+
+@pytest.mark.asyncio
+async def test_tariff_edits_are_atomic_and_quotes_use_current_rates_for_the_same_endpoint(manager):
+    panel_id = await seed(manager, draft())
+    pricing = PricingService(manager)
+    initial = await pricing.profile(panel_id)
+    renamed = await pricing.edit(initial.panel, 1, name="رقابتی")
+    with pytest.raises(PanelChanged):
+        await pricing.edit(initial.panel, 1, price=800)
+    updated = await pricing.edit(renamed.panel, 1, price=0)
+    assert (updated.tariffs[0].name, updated.tariffs[0].price) == ("رقابتی", None)
+    (current,) = await pricing.rates_for((PanelConsumption(initial.panel, 10**9, True),))
+    assert (current.rates[0].name, current.rates[0].price) == ("رقابتی", None)
+    original = await manager.edit_snapshot(panel_id)
+    changed = replace(original.data, connection=replace(original.data.connection, base_url="https://different.example/"))
+    await manager.save(changed, await manager.check(changed.connection), original=original)
+    (stale,) = await pricing.rates_for((PanelConsumption(initial.panel, 10**9, True),))
+    assert not stale.rates and stale.rates_unavailable
+
+
+@pytest.mark.asyncio
+async def test_cost_menu_with_no_active_tariff_returns_to_the_same_usage_report(telegram, manager, monkeypatch):
+    await seed(manager, replace(draft(), tariffs=(0, 0, 0)))
+
+    async def get_outbound_traffic(_adapter):
+        return (sample("proxy", 1_000_000_000, 0),)
+
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
+    await telegram.text("/start")
+    await telegram.press("🖥 مدیریت پنل‌ها")
+    await telegram.press("📊 مصرف")
+    await telegram.press("⬜ proxy")
+    await telegram.press("📊 مشاهده گزارش")
+    await telegram.press("💰 محاسبه هزینه")
+    assert "تعرفهٔ فعالی ثبت نشده است" in telegram.last.text
+    assert len(telegram.last.reply_markup.inline_keyboard) == 1
+    await telegram.press("↩️ بازگشت به گزارش مصرف")
+    assert "مجموع مصرف انتخاب‌شده: 1.00 GB" in telegram.last.text

@@ -78,6 +78,28 @@ class PanelRepository:
             record.price_per_gb = price
             record.is_enabled = price > 0
 
+    async def update_tariff(
+        self, panel: Panel, number: int, *, name: str | None = None, price: int | None = None,
+    ) -> bool:
+        result = await self.session.execute(update(Panel).where(self._revision(panel)).values(updated_at=utc_now()))
+        if not result.rowcount:
+            return False
+        record = await self.session.scalar(select(Tariff).where(
+            Tariff.panel_id == panel.id, Tariff.tariff_number == number,
+        ))
+        if record is None:
+            record = Tariff(
+                panel_id=panel.id, tariff_number=number, tariff_name=TARIFF_NAMES[number - 1],
+                price_per_gb=0, is_enabled=False,
+            )
+            self.session.add(record)
+        if name is not None:
+            record.tariff_name = name
+        if price is not None:
+            record.price_per_gb = price
+            record.is_enabled = price > 0
+        return True
+
     async def sources(self, panel_id: int) -> frozenset[tuple[str, str]]:
         rows = await self.session.execute(
             select(TrafficSource.source_type, TrafficSource.source_identifier).where(TrafficSource.panel_id == panel_id)

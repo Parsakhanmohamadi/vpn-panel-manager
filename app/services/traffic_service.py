@@ -29,14 +29,18 @@ def unit_label(mode: TrafficUnitMode, scale: TrafficScale) -> str:
     return f"{prefix}iB" if mode is TrafficUnitMode.BINARY else f"{prefix}B"
 
 
-def format_bytes(value: int, mode: TrafficUnitMode, scale: TrafficScale | None = None) -> str:
+def bytes_per_unit(mode: TrafficUnitMode, scale: TrafficScale) -> int:
     base = 1024 if mode is TrafficUnitMode.BINARY else 1000
+    return base ** _EXPONENTS[scale]
+
+
+def format_bytes(value: int, mode: TrafficUnitMode, scale: TrafficScale | None = None) -> str:
     if scale is None:
         scale = next(
-            (unit for unit in (TrafficScale.TB, TrafficScale.GB) if value >= base ** _EXPONENTS[unit]),
+            (unit for unit in (TrafficScale.TB, TrafficScale.GB) if value >= bytes_per_unit(mode, unit)),
             TrafficScale.MB,
         )
-    factor = base ** _EXPONENTS[scale]
+    factor = bytes_per_unit(mode, scale)
     with localcontext() as context:
         context.prec = max(28, len(str(value)) + 8)
         amount = (Decimal(value) / factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)

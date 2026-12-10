@@ -12,10 +12,12 @@ from pydantic import SecretStr
 from app.config import TrafficUnitMode
 from app.database.models import Panel
 from app.handlers.panel_ui import answer_callback, delete_secret_message, render, time_text
+from app.handlers.pricing import start_cost_report
 from app.handlers.traffic_ui import page_buttons, source_label, source_page_index, source_page_slice, unit_buttons
 from app.keyboards.panels import action, menu
 from app.panels.base import PanelError, TrafficUnavailable, TwoFactorRequired
 from app.services.panel_manager import PanelChanged, PanelManager
+from app.services.pricing import PanelConsumption, PricingInput
 from app.services.traffic_service import (
     OutboundSnapshot, TrafficScale, TrafficService, build_outbound_report, format_bytes,
 )
@@ -42,6 +44,7 @@ class OutboundFlow:
     source_page: int = 0
     report_page: int = 0
     report_after_read: bool = False
+    open_cost_on_report: bool = False
     scale: TrafficScale | None = None
     view: str = "select"
 
@@ -137,7 +140,24 @@ async def _show_report(
         rows.append(navigation)
     rows.append(unit_buttons(flow.button, mode))
     rows.append([flow.button("🔄 به‌روزرسانی گزارش", "refresh"), flow.button("↩️ بازگشت به انتخاب", "select")])
+    rows.append([flow.button("💰 محاسبه هزینه", "cost")])
     await _show(message, state, flow, "\n\n".join(text), *rows)
+
+
+async def _open_cost(
+    message: Message, state: FSMContext, flow: OutboundFlow, manager: PanelManager, mode: TrafficUnitMode,
+) -> None:
+    assert flow.snapshot is not None and flow.selected is not None
+    report = build_outbound_report(flow.snapshot, flow.selected)
+    measured_at = max(sample.retrieved_at for sample in flow.snapshot.samples)
+    reading = PanelConsumption(flow.panel, report.total_bytes, not report.missing and report.total_bytes is not None)
+    flow.view = "report"
+    flow.open_cost_on_report = False
+    await state.set_data({"outbound_flow": flow})
+    await start_cost_report(
+        message, state, manager, PricingInput((reading,), measured_at), mode, flow,
+        flow.button("↩️ بازگشت به گزارش مصرف", "report_page", flow.report_page),
+    )
 
 
 async def _panel_changed(message: Message, state: FSMContext, flow: OutboundFlow) -> None:
@@ -180,6 +200,7 @@ async def _fetch(
 
 async def start_outbound_report(
     message: Message, state: FSMContext, panel: Panel, manager: PanelManager, mode: TrafficUnitMode, timezone: ZoneInfo,
+    *, for_cost: bool = False,
 ) -> None:
     if panel.panel_type != "sanaei":
         await render(
@@ -187,7 +208,8 @@ async def start_outbound_report(
             menu([action("↩️ جزئیات پنل", "detail", panel.id)]), screen=message.message_id,
         )
         return
-    await _fetch(message, state, OutboundFlow(panel, message.message_id), TrafficService(manager), mode, timezone)
+    flow = OutboundFlow(panel, message.message_id, open_cost_on_report=for_cost)
+    await _fetch(message, state, flow, TrafficService(manager), mode, timezone)
 
 
 def make_outbound_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> Router:
@@ -248,12 +270,18 @@ def make_outbound_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> Router
                     await _panel_changed(message, state, flow)
                 else:
                     flow.report_page = 0
-                    await _show_report(message, state, flow, mode, timezone)
+                    if flow.open_cost_on_report:
+                        await _open_cost(message, state, flow, panel_manager, mode)
+                    else:
+                        await _show_report(message, state, flow, mode, timezone)
                 return
             else:
                 return
             await _show_selection(message, state, flow)
         elif flow.view == "report":
+            if command == "cost":
+                await _open_cost(message, state, flow, panel_manager, mode)
+                return
             if command == "select":
                 await _show_selection(message, state, flow)
                 return

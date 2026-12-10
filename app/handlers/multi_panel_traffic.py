@@ -13,6 +13,7 @@ from app.config import TrafficUnitMode
 from app.database.models import Panel
 from app.handlers.panel_form import panel_label
 from app.handlers.panel_ui import answer_callback, delete_secret_message, render, time_text
+from app.handlers.pricing import start_cost_report
 from app.handlers.traffic_ui import (
     ADMIN_SCOPE_TEXT, page_buttons, source_label, source_page_index, source_page_slice, unit_buttons,
 )
@@ -20,6 +21,7 @@ from app.keyboards.panels import action, menu
 from app.panels.base import PanelError, TwoFactorRequired, UnsupportedCapability
 from app.services.multi_panel_traffic import MultiPanelReport, MultiPanelTrafficService, PanelTrafficResult, TrafficSelection
 from app.services.panel_manager import PanelChanged, PanelManager
+from app.services.pricing import PanelConsumption, PricingInput
 from app.services.security import CredentialProtectionError
 from app.services.traffic_service import AdminUsage, OutboundReport, TrafficScale, TrafficService, format_bytes
 
@@ -49,6 +51,7 @@ class BatchFlow:
     source_page: int = 0
     sources: frozenset[str] = frozenset()
     report: MultiPanelReport | None = None
+    open_cost_on_report: bool = False
     report_page: int = 0
     detail_index: int = 0
     detail_page: int = 0
@@ -95,10 +98,11 @@ async def _show_panels(message: Message, state: FSMContext, flow: BatchFlow, *, 
     navigation = page_buttons(flow.button, "panel_page", flow.panel_page, len(flow.panels))
     if navigation:
         rows.append(navigation)
+    back_action = "cost" if flow.open_cost_on_report else "traffic"
     rows.extend([
         [flow.button("انتخاب همه", "all"), flow.button("لغو انتخاب همه", "clear")],
         [flow.button("✅ تأیید و ادامه", "setup")],
-        [action("↩️ روش گزارش", "traffic")],
+        [action("↩️ روش گزارش", back_action)],
     ])
     text = f"📊 پنل‌های گزارش را انتخاب کنید.\nتعداد انتخاب‌شده: {len(flow.selected)}"
     if notice:
@@ -107,16 +111,16 @@ async def _show_panels(message: Message, state: FSMContext, flow: BatchFlow, *, 
 
 
 async def start_multi_panel_report(
-    message: Message, state: FSMContext, manager: PanelManager, *, all_panels: bool,
+    message: Message, state: FSMContext, manager: PanelManager, *, all_panels: bool, for_cost: bool = False,
 ) -> None:
     panels = tuple(await manager.list_panels())
     if not panels:
         await render(
-            message, "پنلی ثبت نشده است.", menu([action("↩️ روش گزارش", "traffic")]), screen=message.message_id,
+            message, "پنلی ثبت نشده است.", menu([action("↩️ روش گزارش", "cost" if for_cost else "traffic")]), screen=message.message_id,
         )
         return
     selected = frozenset(panel.id for panel in panels) if all_panels else frozenset()
-    await _show_panels(message, state, BatchFlow(panels, message.message_id, selected))
+    await _show_panels(message, state, BatchFlow(panels, message.message_id, selected, open_cost_on_report=for_cost))
 
 
 async def _show_setup(message: Message, state: FSMContext, flow: BatchFlow) -> None:
@@ -326,6 +330,23 @@ async def _show_detail(
     await _show(message, state, flow, "\n\n".join(lines), *rows)
 
 
+async def _open_cost(
+    message: Message, state: FSMContext, flow: BatchFlow, manager: PanelManager, mode: TrafficUnitMode,
+) -> None:
+    assert flow.report is not None
+    readings = tuple(
+        PanelConsumption(item.selection.panel, item.total_bytes, item.complete, item.error)
+        for item in flow.report.results
+    )
+    flow.view = "report"
+    flow.open_cost_on_report = False
+    await state.set_data({"batch_flow": flow})
+    await start_cost_report(
+        message, state, manager, PricingInput(readings, flow.report.generated_at), mode, flow,
+        flow.button("↩️ بازگشت به گزارش مصرف", "back_report"),
+    )
+
+
 async def _collect(
     message: Message, state: FSMContext, flow: BatchFlow, service: MultiPanelTrafficService,
     mode: TrafficUnitMode, tz: ZoneInfo, *, retry: bool = False, panel_id: int | None = None,
@@ -337,7 +358,10 @@ async def _collect(
     else:
         selections = [TrafficSelection(panel, flow.choices[panel.id]) for panel in flow.chosen]
         flow.report = await service.collect(selections)
-    await _show_report(message, state, flow, mode, tz)
+    if flow.open_cost_on_report:
+        await _open_cost(message, state, flow, service.traffic.panels, mode)
+    else:
+        await _show_report(message, state, flow, mode, tz)
 
 
 async def _handle_panel_selection(
@@ -433,7 +457,7 @@ async def _handle_report(
         await _show_report(message, state, flow, mode, tz)
         return
     if command == "cost" and flow.view == "report":
-        await _show_report(message, state, flow, mode, tz, notice="محاسبهٔ هزینه در مرحلهٔ تعرفه‌ها اضافه می‌شود.")
+        await _open_cost(message, state, flow, service.traffic.panels, mode)
         return
     if command == "report_page" and flow.view == "report":
         flow.report_page = item

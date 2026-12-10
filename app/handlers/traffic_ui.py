@@ -51,30 +51,35 @@ def unit_buttons(button: TrafficButton, mode: TrafficUnitMode) -> list[InlineKey
     ]
 
 
-async def show_traffic_panels(message: Message, manager: PanelManager, page: int) -> None:
+async def show_traffic_panels(message: Message, manager: PanelManager, page: int, *, for_cost: bool = False) -> None:
     panels, total, page = await manager.page(page, _PANEL_PAGE_SIZE)
+    operation = "cost" if for_cost else "traffic"
     rows = [
-        [action(f"{panel.name} | {panel_label(panel.panel_type, panel.panel_version)}", "traffic", panel.id)]
+        [action(f"{panel.name} | {panel_label(panel.panel_type, panel.panel_version)}", operation, panel.id)]
         for panel in panels
     ]
     navigation = []
     if page:
-        navigation.append(action("◀️ قبلی", "traffic_page", page - 1))
+        navigation.append(action("◀️ قبلی", f"{operation}_page", page - 1))
     if (page + 1) * _PANEL_PAGE_SIZE < total:
-        navigation.append(action("بعدی ▶️", "traffic_page", page + 1))
+        navigation.append(action("بعدی ▶️", f"{operation}_page", page + 1))
     if navigation:
         rows.append(navigation)
     rows.append([action("↩️ منوی اصلی", "home")])
-    text = "📊 یک پنل را برای گزارش مصرف انتخاب کنید." if panels else "پنلی ثبت نشده است."
-    await render(message, text, menu(*rows), screen=message.message_id)
+    text = "یک پنل را برای محاسبهٔ هزینه انتخاب کنید." if for_cost else "📊 یک پنل را برای گزارش مصرف انتخاب کنید."
+    await render(message, text if panels else "پنلی ثبت نشده است.", menu(*rows), screen=message.message_id)
 
-async def show_traffic_modes(message: Message) -> None:
+
+async def show_traffic_modes(message: Message, *, for_cost: bool = False) -> None:
+    title = "💰 محاسبهٔ هزینهٔ مصرف" if for_cost else "📊 حجم مصرفی"
+    prefix = "محاسبه هزینهٔ" if for_cost else "دریافت مصرف"
+    operation = "cost" if for_cost else "traffic"
     await render(
-        message, "📊 حجم مصرفی",
+        message, title,
         menu(
-            [action("دریافت مصرف یک پنل", "traffic_page")],
-            [action("دریافت مصرف چند پنل", "traffic_multi")],
-            [action("دریافت مصرف تمام پنل‌ها", "traffic_all")],
+            [action(f"{prefix} یک پنل", f"{operation}_page")],
+            [action(f"{prefix} چند پنل", f"{operation}_multi")],
+            [action(f"{prefix} تمام پنل‌ها", f"{operation}_all")],
             [action("↩️ منوی اصلی", "home")],
         ),
         screen=message.message_id,
