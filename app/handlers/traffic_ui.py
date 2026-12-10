@@ -2,13 +2,11 @@ from collections.abc import Callable
 
 from aiogram.types import InlineKeyboardButton, Message
 
-from app.config import TrafficUnitMode
 from app.handlers.panel_form import panel_label
 from app.handlers.panel_ui import render
 from app.keyboards.panels import action, menu
 from app.panels.base import AdminScope
 from app.services.panel_manager import PanelManager
-from app.services.traffic_service import TrafficScale, unit_label
 
 _SOURCE_PAGE_SIZE = 6
 _PANEL_PAGE_SIZE = 8
@@ -43,12 +41,6 @@ def source_page_index(page: int, count: int) -> int:
 def source_page_slice(page: int) -> slice:
     start = page * _SOURCE_PAGE_SIZE
     return slice(start, start + _SOURCE_PAGE_SIZE)
-
-
-def unit_buttons(button: TrafficButton, mode: TrafficUnitMode) -> list[InlineKeyboardButton]:
-    return [button("خودکار", "unit", 0)] + [
-        button(unit_label(mode, scale), "unit", number) for number, scale in enumerate(TrafficScale, start=1)
-    ]
 
 
 async def show_traffic_panels(message: Message, manager: PanelManager, page: int, *, for_cost: bool = False) -> None:

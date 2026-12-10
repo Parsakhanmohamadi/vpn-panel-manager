@@ -63,12 +63,10 @@ class MultiPanelTrafficService:
     async def _read(self, selection: TrafficSelection, code: SecretStr | None) -> OutboundReport | AdminUsage:
         panel = selection.panel
         if panel.panel_type == "sanaei":
+            snapshot = await self.traffic.read_outbounds(panel, code=code)
             selected = selection.sources
             if selected is None:
-                selected = await self.traffic.default_sources(panel, "outbound")
-            if not selected:
-                raise TrafficUnavailable("هیچ خروجی انتخاب نشده است و پیش‌فرضی هم در دسترس نیست.")
-            snapshot = await self.traffic.read_outbounds(panel, code=code)
+                selected = snapshot.defaults or snapshot.available
             return build_outbound_report(snapshot, selected)
 
         if panel.panel_type == "pasarguard":

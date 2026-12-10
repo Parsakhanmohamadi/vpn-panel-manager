@@ -5,11 +5,10 @@ from decimal import Decimal, ROUND_HALF_UP, localcontext
 
 from sqlalchemy import select
 
-from app.config import TrafficUnitMode
 from app.database.models import Panel, Tariff
 from app.database.repositories.panels import TARIFF_NAMES, PanelRepository
 from app.services.panel_manager import PanelChanged, PanelManager
-from app.services.traffic_service import TrafficScale, bytes_per_unit
+from app.services.traffic_service import BYTES_PER_GB
 
 
 @dataclass(frozen=True)
@@ -80,10 +79,10 @@ def parse_tariff_price(text: str) -> int:
     return int(digits)
 
 
-def calculate_charge(used_bytes: int, price: int, mode: TrafficUnitMode) -> Decimal:
+def calculate_charge(used_bytes: int, price: int) -> Decimal:
     with localcontext() as context:
         context.prec = max(40, len(str(used_bytes)) + len(str(price)) + 32)
-        return Decimal(used_bytes) * Decimal(price) / bytes_per_unit(mode, TrafficScale.GB)
+        return Decimal(used_bytes) * Decimal(price) / BYTES_PER_GB
 
 
 def format_tomans(amount: Decimal) -> str:
@@ -112,7 +111,7 @@ def active_tariff_numbers(panels: Sequence[RatedPanel]) -> tuple[int, ...]:
     return tuple(sorted({rate.number for panel in panels for rate in panel.rates if rate.price is not None}))
 
 
-def price_report(panels: Sequence[RatedPanel], number: int, mode: TrafficUnitMode) -> TariffCosts:
+def price_report(panels: Sequence[RatedPanel], number: int) -> TariffCosts:
     lines = []
     for panel in panels:
         reading = panel.reading
@@ -124,7 +123,7 @@ def price_report(panels: Sequence[RatedPanel], number: int, mode: TrafficUnitMod
             reason = panel.rates_unavailable or "این تعرفه برای پنل فعال نیست."
             lines.append(CostLine(reading, None, None, reason))
         else:
-            lines.append(CostLine(reading, rate, calculate_charge(reading.used_bytes, rate.price, mode)))
+            lines.append(CostLine(reading, rate, calculate_charge(reading.used_bytes, rate.price)))
     return TariffCosts(number, tuple(lines))
 
 

@@ -2,7 +2,6 @@ from decimal import Decimal
 
 import pytest
 
-from app.config import TrafficUnitMode
 from app.database.models import Panel
 from app.services.pricing import (
     PanelConsumption, RatedPanel, TariffRate, active_tariff_numbers,
@@ -24,10 +23,9 @@ def test_invalid_tariff_price_is_rejected(text):
 
 
 def test_decimal_charges_keep_exact_large_and_fractional_amounts():
-    assert calculate_charge(1_500_000_000, 2000, TrafficUnitMode.DECIMAL) == Decimal(3000)
-    assert calculate_charge(1024**3, 1500, TrafficUnitMode.BINARY) == Decimal(1500)
-    assert calculate_charge(1, 1, TrafficUnitMode.BINARY) == Decimal("0.000000000931322574615478515625")
-    assert calculate_charge((2**64 - 1) * 10**9, 2**63 - 1, TrafficUnitMode.DECIMAL) == Decimal(
+    assert calculate_charge(1_500_000_000, 2000) == Decimal(3000)
+    assert calculate_charge(1, 1) == Decimal("0.000000001")
+    assert calculate_charge((2**64 - 1) * 10**9, 2**63 - 1) == Decimal(
         (2**64 - 1) * (2**63 - 1)
     )
     assert format_tomans(Decimal("1.5")) == "2 تومان"
@@ -41,7 +39,7 @@ def test_invoice_rounds_after_adding_exact_panel_charges():
         RatedPanel(PanelConsumption(Panel(id=index, name=f"Panel {index}"), 490_000_000, True), (rate,))
         for index in (1, 2)
     ]
-    invoice = price_report(panels, 1, TrafficUnitMode.DECIMAL)
+    invoice = price_report(panels, 1)
     assert [line.amount for line in invoice.lines] == [Decimal("0.49"), Decimal("0.49")]
     assert invoice.total == Decimal("0.98")
     assert format_tomans(invoice.total) == "1 تومان"
@@ -59,11 +57,11 @@ def test_each_tariff_uses_its_own_panel_price_and_keeps_incomplete_costs_distinc
         item(4, 0, False, (None, 42, None)),
     )
     assert active_tariff_numbers(panels) == (1, 2, 3)
-    first, second, third = (price_report(panels, n, TrafficUnitMode.DECIMAL) for n in (1, 2, 3))
+    first, second, third = (price_report(panels, n) for n in (1, 2, 3))
     assert [line.amount for line in first.lines] == [Decimal(200_000), Decimal(300_000), None, None]
     assert first.total == Decimal(500_000) and first.incomplete
     assert "در دسترس نیست" in first.lines[2].reason
     assert "فعال نیست" in first.lines[3].reason
     assert second.total == Decimal(100_000) and second.lines[3].amount == Decimal(0)
     assert third.total == Decimal(600_000) and third.incomplete
-    assert price_report((panels[2],), 1, TrafficUnitMode.DECIMAL).total is None
+    assert price_report((panels[2],), 1).total is None

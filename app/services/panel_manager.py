@@ -1,7 +1,7 @@
 import asyncio
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -119,14 +119,20 @@ class PanelManager:
             return EditSnapshot(panel, PanelInput(panel.name, connection, await repo.tariffs(panel_id)),
                                 await repo.sources(panel_id))
 
-    @asynccontextmanager
-    async def open_adapter(self, connection: Connection) -> AsyncIterator[BasePanelAdapter]:
-        async with self.check_slots, self.adapter_factory(
+    def make_adapter(self, connection: Connection) -> BasePanelAdapter:
+        return self.adapter_factory(
             connection.panel_type, connection.panel_version, connection.base_url,
             connection.credentials.username, connection.credentials.password,
             timeout=self.timeout, allowed_private_networks=self.allowed_private_networks, ca_file=self.ca_file,
-        ) as adapter:
-            yield adapter
+        )
+
+    @asynccontextmanager
+    async def open_adapter(
+        self, connection: Connection, *, adapter: BasePanelAdapter | None = None,
+    ) -> AsyncIterator[BasePanelAdapter]:
+        async with self.check_slots:
+            async with (nullcontext(adapter) if adapter is not None else self.make_adapter(connection)) as selected:
+                yield selected
 
     async def check(
         self,
@@ -134,22 +140,23 @@ class PanelManager:
         *,
         sources: frozenset[tuple[str, str]] = frozenset(),
         code: SecretStr | None = None,
+        adapter: BasePanelAdapter | None = None,
     ) -> ConnectionCheck:
         status = PanelHealth.UNKNOWN
         error = None
         needs_2fa = False
         valid = frozenset()
         try:
-            async with self.open_adapter(connection) as adapter:
-                await adapter.authenticate(two_factor_code=code)
+            async with self.open_adapter(connection, adapter=adapter) as active:
+                await active.authenticate(two_factor_code=code)
                 expected_type = "admin" if connection.panel_type == "pasarguard" else "outbound"
                 if any(source_type == expected_type for source_type, _ in sources):
                     try:
                         if expected_type == "admin":
-                            directory = await adapter.get_admins()
+                            directory = await active.get_admins()
                             identifiers = {str(admin.id) for admin in directory.admins}
                         else:
-                            identifiers = set(await adapter.get_outbounds())
+                            identifiers = set(await active.get_outbounds())
                     except TrafficUnavailable:
                         identifiers = set()
                     valid = frozenset((expected_type, identifier) for identifier in identifiers) & sources
@@ -194,6 +201,8 @@ class PanelManager:
                                   last_online_at=check.checked_at, last_error=None)
                 if not await repo.update_settings(panel, name=draft.name, connection=values):
                     raise PanelChanged
+                if changed:
+                    await repo.reset_monitor(panel.id)
                 if changed and original.sources:
                     assert check is not None
                     await repo.keep_sources(panel.id, check.valid_sources)

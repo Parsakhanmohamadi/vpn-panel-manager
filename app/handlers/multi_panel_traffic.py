@@ -9,13 +9,12 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from pydantic import SecretStr
 
-from app.config import TrafficUnitMode
 from app.database.models import Panel
 from app.handlers.panel_form import panel_label
 from app.handlers.panel_ui import answer_callback, delete_secret_message, render, time_text
 from app.handlers.pricing import start_cost_report
 from app.handlers.traffic_ui import (
-    ADMIN_SCOPE_TEXT, page_buttons, source_label, source_page_index, source_page_slice, unit_buttons,
+    ADMIN_SCOPE_TEXT, page_buttons, source_label, source_page_index, source_page_slice,
 )
 from app.keyboards.panels import action, menu
 from app.panels.base import PanelError, TwoFactorRequired, UnsupportedCapability
@@ -23,7 +22,7 @@ from app.services.multi_panel_traffic import MultiPanelReport, MultiPanelTraffic
 from app.services.panel_manager import PanelChanged, PanelManager
 from app.services.pricing import PanelConsumption, PricingInput
 from app.services.security import CredentialProtectionError
-from app.services.traffic_service import AdminUsage, OutboundReport, TrafficScale, TrafficService, format_bytes
+from app.services.traffic_service import AdminUsage, OutboundReport, TrafficService, format_bytes
 
 
 class BatchAction(CallbackData, prefix="bt"):
@@ -56,7 +55,6 @@ class BatchFlow:
     detail_index: int = 0
     detail_page: int = 0
     code_panel: int = 0
-    scale: TrafficScale | None = None
     view: str = "panels"
 
     @property
@@ -230,21 +228,21 @@ async def _load_catalog(
     )
 
 
-def _result_header(result: PanelTrafficResult, mode: TrafficUnitMode, scale: TrafficScale | None, tz: ZoneInfo) -> str:
+def _result_header(result: PanelTrafficResult, tz: ZoneInfo) -> str:
     total = result.total_bytes
     text = f"🖥 {_panel_label(result.selection.panel)}\n"
     if total is None:
         text += f"🔴 آمار در دسترس نیست. {result.error or 'هیچ منبع انتخاب‌شده‌ای آمار معتبر ندارد.'}"
     else:
         label = "🟢 مصرف پنل" if result.complete else "⚠️ مجموع ناقص پنل"
-        text += f"{label}: {format_bytes(total, mode, scale)}"
+        text += f"{label}: {format_bytes(total)}"
     if isinstance(result.usage, AdminUsage):
         text += f"\n{ADMIN_SCOPE_TEXT[result.usage.scope]}"
     return text + f"\nزمان بررسی: {time_text(result.checked_at, tz)}"
 
 
 async def _show_report(
-    message: Message, state: FSMContext, flow: BatchFlow, mode: TrafficUnitMode, tz: ZoneInfo, *, notice: str = "",
+    message: Message, state: FSMContext, flow: BatchFlow, tz: ZoneInfo, *, notice: str = "",
 ) -> None:
     assert flow.report is not None
     flow.view = "report"
@@ -259,7 +257,7 @@ async def _show_report(
         lines.append("مجموع مصرف در دسترس نیست.")
     else:
         label = "مجموع مصرف پنل‌های دارای اطلاعات معتبر" if incomplete else "مجموع مصرف"
-        lines.append(f"{label}: {format_bytes(total, mode, flow.scale)}")
+        lines.append(f"{label}: {format_bytes(total)}")
     if incomplete:
         lines.append("⚠️ گزارش ناقص است.")
     lines.append(
@@ -273,7 +271,7 @@ async def _show_report(
     span = source_page_slice(flow.report_page)
     rows = []
     for index, result in enumerate(report.results[span], start=span.start):
-        lines.append(_result_header(result, mode, flow.scale, tz))
+        lines.append(_result_header(result, tz))
         row = [flow.button(f"📋 {source_label(result.selection.panel.name)}", "detail", index)]
         if result.needs_code:
             row.append(flow.button("🔐 ورود کد", "request_code", index))
@@ -281,7 +279,6 @@ async def _show_report(
     navigation = page_buttons(flow.button, "report_page", flow.report_page, len(report.results))
     if navigation:
         rows.append(navigation)
-    rows.append(unit_buttons(flow.button, mode))
     if report.retryable:
         rows.append([flow.button("تلاش دوباره برای موارد ناموفق یا ناقص", "retry")])
     rows.extend([
@@ -292,20 +289,20 @@ async def _show_report(
 
 
 async def _show_detail(
-    message: Message, state: FSMContext, flow: BatchFlow, mode: TrafficUnitMode, tz: ZoneInfo,
+    message: Message, state: FSMContext, flow: BatchFlow, tz: ZoneInfo,
 ) -> None:
     assert flow.report is not None
     flow.view = "detail"
     result = flow.report.results[flow.detail_index]
-    lines = [_result_header(result, mode, flow.scale, tz)]
+    lines = [_result_header(result, tz)]
     entries = []
     if isinstance(result.usage, OutboundReport):
         lines.append("منبع: شمارنده‌های تجمعی Outbound ثنایی")
         entries = [
             f"{source_label(sample.tag)}\n"
-            f"آپلود: {format_bytes(sample.upload_bytes, mode, flow.scale)} | "
-            f"دانلود: {format_bytes(sample.download_bytes, mode, flow.scale)}\n"
-            f"مصرف کل: {format_bytes(sample.total_bytes, mode, flow.scale)}\n"
+            f"آپلود: {format_bytes(sample.upload_bytes)} | "
+            f"دانلود: {format_bytes(sample.download_bytes)}\n"
+            f"مصرف کل: {format_bytes(sample.total_bytes)}\n"
             f"زمان دریافت: {time_text(sample.retrieved_at, tz)}"
             for sample in result.usage.samples
         ] + [f"{source_label(tag)}\nآمار در دسترس نیست." for tag in sorted(result.usage.missing)]
@@ -313,7 +310,7 @@ async def _show_detail(
         lines.append("منبع: مصرف جاری ادمین‌های پاسارگارد")
         entries = [
             f"👤 {source_label(sample.admin.username)}\nمصرف جاری: "
-            + (format_bytes(sample.used_bytes, mode, flow.scale) if sample.used_bytes is not None else "در دسترس نیست")
+            + (format_bytes(sample.used_bytes) if sample.used_bytes is not None else "در دسترس نیست")
             + f"\nزمان دریافت: {time_text(sample.retrieved_at, tz)}"
             for sample in result.usage.samples
         ] + [f"شناسهٔ {admin_id}\nادمین قابل مشاهده نیست." for admin_id in sorted(result.usage.missing)]
@@ -323,7 +320,6 @@ async def _show_detail(
     navigation = page_buttons(flow.button, "detail_page", flow.detail_page, len(entries))
     if navigation:
         rows.append(navigation)
-    rows.append(unit_buttons(flow.button, mode))
     if result.needs_code:
         rows.append([flow.button("🔐 ورود کد", "request_code", flow.detail_index)])
     rows.append([flow.button("↩️ گزارش مجموع", "back_report")])
@@ -331,7 +327,7 @@ async def _show_detail(
 
 
 async def _open_cost(
-    message: Message, state: FSMContext, flow: BatchFlow, manager: PanelManager, mode: TrafficUnitMode,
+    message: Message, state: FSMContext, flow: BatchFlow, manager: PanelManager,
 ) -> None:
     assert flow.report is not None
     readings = tuple(
@@ -342,14 +338,14 @@ async def _open_cost(
     flow.open_cost_on_report = False
     await state.set_data({"batch_flow": flow})
     await start_cost_report(
-        message, state, manager, PricingInput(readings, flow.report.generated_at), mode, flow,
+        message, state, manager, PricingInput(readings, flow.report.generated_at), flow,
         flow.button("↩️ بازگشت به گزارش مصرف", "back_report"),
     )
 
 
 async def _collect(
     message: Message, state: FSMContext, flow: BatchFlow, service: MultiPanelTrafficService,
-    mode: TrafficUnitMode, tz: ZoneInfo, *, retry: bool = False, panel_id: int | None = None,
+    tz: ZoneInfo, *, retry: bool = False, panel_id: int | None = None,
     code: SecretStr | None = None,
 ) -> None:
     flow.screen = await render(message, "در حال دریافت حجم مصرفی پنل‌ها…", screen=flow.screen)
@@ -359,9 +355,9 @@ async def _collect(
         selections = [TrafficSelection(panel, flow.choices[panel.id]) for panel in flow.chosen]
         flow.report = await service.collect(selections)
     if flow.open_cost_on_report:
-        await _open_cost(message, state, flow, service.traffic.panels, mode)
+        await _open_cost(message, state, flow, service.traffic.panels)
     else:
-        await _show_report(message, state, flow, mode, tz)
+        await _show_report(message, state, flow, tz)
 
 
 async def _handle_panel_selection(
@@ -430,14 +426,14 @@ async def _handle_setup(
 
 async def _handle_report(
     message: Message, state: FSMContext, flow: BatchFlow, service: MultiPanelTrafficService,
-    mode: TrafficUnitMode, tz: ZoneInfo, command: str, item: int,
+    tz: ZoneInfo, command: str, item: int,
 ) -> None:
     assert flow.report is not None
     if command == "refresh" and flow.view == "report":
-        await _collect(message, state, flow, service, mode, tz)
+        await _collect(message, state, flow, service, tz)
         return
     if command == "retry" and flow.view == "report":
-        await _collect(message, state, flow, service, mode, tz, retry=True)
+        await _collect(message, state, flow, service, tz, retry=True)
         return
     if command == "request_code" and 0 <= item < len(flow.report.results):
         result = flow.report.results[item]
@@ -451,29 +447,27 @@ async def _handle_report(
         return
     if command == "detail" and 0 <= item < len(flow.report.results):
         flow.detail_index, flow.detail_page = item, 0
-        await _show_detail(message, state, flow, mode, tz)
+        await _show_detail(message, state, flow, tz)
         return
     if command == "back_report":
-        await _show_report(message, state, flow, mode, tz)
+        await _show_report(message, state, flow, tz)
         return
     if command == "cost" and flow.view == "report":
-        await _open_cost(message, state, flow, service.traffic.panels, mode)
+        await _open_cost(message, state, flow, service.traffic.panels)
         return
     if command == "report_page" and flow.view == "report":
         flow.report_page = item
     elif command == "detail_page" and flow.view == "detail":
         flow.detail_page = item
-    elif command == "unit" and flow.view in {"report", "detail"} and 0 <= item <= len(TrafficScale):
-        flow.scale = tuple(TrafficScale)[item - 1] if item else None
     else:
         return
     if flow.view == "detail":
-        await _show_detail(message, state, flow, mode, tz)
+        await _show_detail(message, state, flow, tz)
     else:
-        await _show_report(message, state, flow, mode, tz)
+        await _show_report(message, state, flow, tz)
 
 
-def make_multi_panel_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> Router:
+def make_multi_panel_router(*, timezone: ZoneInfo) -> Router:
     router = Router(name="multi-panel-traffic")
 
     @router.callback_query(BatchAction.filter())
@@ -496,9 +490,9 @@ def make_multi_panel_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> Rou
         elif flow.view == "panels":
             await _handle_panel_selection(message, state, flow, command, item)
         elif flow.view == "confirm" and command == "run":
-            await _collect(message, state, flow, service, mode, timezone)
+            await _collect(message, state, flow, service, timezone)
         elif flow.view in {"report", "detail", "code_report"}:
-            await _handle_report(message, state, flow, service, mode, timezone, command, item)
+            await _handle_report(message, state, flow, service, timezone, command, item)
         else:
             await _handle_setup(message, state, flow, traffic, command, item)
 
@@ -518,7 +512,7 @@ def make_multi_panel_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> Rou
         if flow.view == "code_catalog":
             await _load_catalog(message, state, flow, traffic, code=SecretStr(code))
         elif flow.view == "code_report":
-            await _collect(message, state, flow, MultiPanelTrafficService(traffic), mode, timezone,
+            await _collect(message, state, flow, MultiPanelTrafficService(traffic), timezone,
                            retry=True, panel_id=flow.code_panel, code=SecretStr(code))
 
     return router

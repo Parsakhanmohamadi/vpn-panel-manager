@@ -105,3 +105,12 @@ class BotSetting(Base):
     max_concurrent_requests: Mapped[int]
     failure_threshold: Mapped[int]
     display_timezone: Mapped[str]
+
+
+class PanelMonitorState(Base):
+    __tablename__ = "panel_monitor_states"
+
+    panel_id: Mapped[int] = mapped_column(ForeignKey("panels.id", ondelete="CASCADE"), primary_key=True)
+    consecutive_failures: Mapped[int] = mapped_column(default=0)
+    first_failure_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    outage_since: Mapped[datetime | None] = mapped_column(UTCDateTime())

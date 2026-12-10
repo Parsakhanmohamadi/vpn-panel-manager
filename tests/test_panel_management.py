@@ -13,7 +13,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.bot import create_dispatcher
-from app.config import TrafficUnitMode
 from app.database.migrate import upgrade_database
 from app.database.models import Tariff, TrafficSource
 from app.database.repositories.panels import PanelCredentials
@@ -40,6 +39,9 @@ class MockAdapter:
         return self
 
     async def __aexit__(self, *_):
+        await self.close()
+
+    async def close(self):
         return None
 
     async def authenticate(self, *, two_factor_code=None):
@@ -316,19 +318,16 @@ async def test_outbound_report_saves_defaults_and_refresh_keeps_a_partial_select
     assert telegram.button(button_label)
     assert telegram.button("PasarGuard | پاسارگارد ۵.۶.۰")
     await telegram.press(button_label)
-    assert telegram.button("⬜ direct")
-    await telegram.press("⬜ proxy")
-    await telegram.press("⬜ idle")
+    assert telegram.button("☑️ proxy") and telegram.button("☑️ idle")
+    await telegram.press("☑️ direct")
     await telegram.press("💾 ذخیره پیش‌فرض")
     async with manager.sessions() as session:
         sources = await session.scalars(select(TrafficSource).where(TrafficSource.panel_id == panel_id))
         assert {item.source_identifier for item in sources} == {"proxy", "idle"}
     await telegram.press("📊 مشاهده گزارش")
     assert "مجموع مصرف انتخاب‌شده: 1.00 GB" in telegram.last.text
-    assert "آپلود: 750.00 MB | دانلود: 250.00 MB" in telegram.last.text
+    assert "آپلود: 0.75 GB | دانلود: 0.25 GB" in telegram.last.text
     assert "direct" not in telegram.last.text
-    await telegram.press("MB")
-    assert "مجموع مصرف انتخاب‌شده: 1,000.00 MB" in telegram.last.text
     await telegram.press("✖️ لغو")
     await telegram.press("📊 حجم مصرفی")
     await telegram.press("دریافت مصرف یک پنل")
@@ -339,7 +338,7 @@ async def test_outbound_report_saves_defaults_and_refresh_keeps_a_partial_select
     readings[:] = [sample("direct", 2_000_000_000, 0), sample("idle", 0, 0)]
     await telegram.press("🔄 به‌روزرسانی گزارش")
     assert "گزارش ناقص" in telegram.last.text
-    assert "مجموع مصرف خروجی‌های دارای آمار: 0.00 MB" in telegram.last.text
+    assert "مجموع مصرف خروجی‌های دارای آمار: 0.00 GB" in telegram.last.text
     assert "proxy\nآمار در دسترس نیست" in telegram.last.text
     readings[:] = [sample("direct", 2_000_000_000, 0)]
     await telegram.press("🔄 به‌روزرسانی گزارش")
@@ -353,12 +352,13 @@ async def test_outbound_selector_paginates_long_tags_and_uses_opaque_callback_da
     tags = [f"outbound-{i}-" + ("ت" * 150 if i == 7 else "tag") for i in range(8)]
 
     async def get_outbound_traffic(self):
-        return tuple(sample(tag, 1_000_000, 0) for tag in tags)
+        return tuple(sample(tag, 1_000_000_000, 0) for tag in tags)
 
     monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
     await telegram.text("/start")
     await telegram.press("🖥 مدیریت پنل‌ها")
     await telegram.press("📊 مصرف")
+    await telegram.press("لغو انتخاب همه")
     await telegram.press("⬜ outbound-0-tag")
     await telegram.press("بعدی ▶️")
     button = next(
@@ -368,7 +368,7 @@ async def test_outbound_selector_paginates_long_tags_and_uses_opaque_callback_da
     assert "outbound-" not in button.callback_data
     await telegram.callback(button.callback_data)
     await telegram.press("📊 مشاهده گزارش")
-    assert "مجموع مصرف انتخاب‌شده: 2.00 MB" in telegram.last.text
+    assert "مجموع مصرف انتخاب‌شده: 2.00 GB" in telegram.last.text
     assert "↩️ جزئیات پنل" in [button.text for row in telegram.last.reply_markup.inline_keyboard for button in row]
     await telegram.press("↩️ جزئیات پنل")
     assert str(panel_id) in telegram.button("📊 مصرف")
@@ -401,7 +401,7 @@ async def test_missing_traffic_and_interactive_2fa_do_not_fabricate_results(tele
     reading.append(sample("proxy", 123, 123))
     await telegram.press("🔄 تلاش دوباره")
     await telegram.text("۱۲۳۴۵۶")
-    assert telegram.button("⬜ proxy")
+    assert telegram.button("☑️ proxy")
     assert sum(isinstance(method, DeleteMessage) for method in telegram.events) == 2
 
 
@@ -519,7 +519,7 @@ async def test_admin_refresh_keeps_ids_and_reports_removed_or_missing_metrics(te
     assert "گزارش ناقص" in telegram.last.text
     assert "👤 new-name" in telegram.last.text and "former-name" not in telegram.last.text
     assert "شناسهٔ 2" in telegram.last.text
-    assert "مجموع مصرف ادمین‌های دارای آمار: 0.00 MB" in telegram.last.text
+    assert "مجموع مصرف ادمین‌های دارای آمار: 0.00 GB" in telegram.last.text
     upstream.set(1, "new-name", None)
     await telegram.press("🔄 به‌روزرسانی گزارش")
     assert "مجموع مصرف در دسترس نیست" in telegram.last.text
@@ -700,7 +700,6 @@ async def test_batch_is_bounded_and_deduplicates_panels_without_fabricating_resu
         for index in range(5)
     ]
     await add_default(manager, panels[0].id, "outbound", "proxy")
-    # Use explicit choices for four panels so one with no defaults fails locally without a network read.
     active = peak = 0
     called = []
 
@@ -727,13 +726,12 @@ async def test_batch_is_bounded_and_deduplicates_panels_without_fabricating_resu
     ]
     report = await service.collect(selections)
     assert peak == 2
-    assert len(called) == 4 and len(set(called)) == 4
+    assert len(called) == 5 and len(set(called)) == 5
     assert len(report.results) == 5
-    assert report.total_bytes == 2 * (2**53 + 1)
-    assert [item.total_bytes for item in report.results] == [2**53 + 1, 2**53 + 1, 0, None, None]
-    assert [item.complete for item in report.results] == [True, False, True, False, False]
-    assert "پیش‌فرضی" in report.results[4].error
-    assert [item.panel.id for item in report.retryable] == [panels[index].id for index in (1, 3, 4)]
+    assert report.total_bytes == 3 * (2**53 + 1)
+    assert [item.total_bytes for item in report.results] == [2**53 + 1, 2**53 + 1, 0, None, 2**53 + 1]
+    assert [item.complete for item in report.results] == [True, False, True, False, True]
+    assert [item.panel.id for item in report.retryable] == [panels[index].id for index in (1, 3)]
 
 
 @pytest.mark.asyncio
@@ -806,7 +804,6 @@ async def test_tariff_menu_edits_name_and_price_and_cost_returns_to_outbound_rep
     ]
     await telegram.press("↩️ جزئیات پنل")
     await telegram.press("💰 هزینه")
-    await telegram.press("⬜ proxy")
     await telegram.press("📊 مشاهده گزارش")
     assert telegram.button("شبانه | 1,200 تومان / GB")
     assert telegram.button("تعرفه دوم | 2,000 تومان / GB")
@@ -823,21 +820,18 @@ async def test_tariff_menu_edits_name_and_price_and_cost_returns_to_outbound_rep
 
 
 @pytest.mark.asyncio
-async def test_admin_cost_from_main_menu_uses_binary_tariff_basis(telegram, manager, monkeypatch):
+async def test_admin_cost_from_main_menu_uses_decimal_gigabytes(telegram, manager, monkeypatch):
     await seed(manager, pasar_draft())
     upstream = MockAdminReports(monkeypatch)
     upstream.set(1, "account", 1024**3, 70 * 1024**3)
-    telegram.dispatcher = create_dispatcher(
-        frozenset({101}), panel_manager=manager, traffic_unit_mode=TrafficUnitMode.BINARY,
-    )
     await telegram.text("/start")
     await telegram.press("💰 محاسبه هزینه مصرف")
     await telegram.press("محاسبه هزینهٔ یک پنل")
     await telegram.press("Pasar | پاسارگارد ۵.۶.۰")
     await telegram.press("📊 گزارش همین ادمین")
-    await telegram.press("تعرفه اول | 1,200 تومان / GiB")
-    assert "مصرف: 1.00 GiB" in telegram.last.text
-    assert "مجموع هزینه تعرفه اول: 1,200 تومان" in telegram.last.text
+    await telegram.press("تعرفه اول | 1,200 تومان / GB")
+    assert "مصرف: 1.07 GB" in telegram.last.text
+    assert "مجموع هزینه تعرفه اول: 1,288 تومان" in telegram.last.text
     assert "70.00" not in telegram.last.text
 
 
@@ -907,10 +901,191 @@ async def test_cost_menu_with_no_active_tariff_returns_to_the_same_usage_report(
     await telegram.text("/start")
     await telegram.press("🖥 مدیریت پنل‌ها")
     await telegram.press("📊 مصرف")
-    await telegram.press("⬜ proxy")
     await telegram.press("📊 مشاهده گزارش")
     await telegram.press("💰 محاسبه هزینه")
     assert "تعرفهٔ فعالی ثبت نشده است" in telegram.last.text
     assert len(telegram.last.reply_markup.inline_keyboard) == 1
     await telegram.press("↩️ بازگشت به گزارش مصرف")
     assert "مجموع مصرف انتخاب‌شده: 1.00 GB" in telegram.last.text
+
+
+@pytest.mark.asyncio
+async def test_default_outbound_report_includes_direct_block_and_new_counters(telegram, manager, monkeypatch):
+    await seed(manager, draft())
+    readings = [sample("direct", 10**9, 0), sample("block", 10**9, 0), sample("proxy", 0, 10**9)]
+
+    async def get_outbound_traffic(self):
+        return tuple(readings)
+
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
+    await telegram.text("/start")
+    await telegram.press("🖥 مدیریت پنل‌ها")
+    await telegram.press("📊 مصرف")
+    for tag in ("direct", "block", "proxy"):
+        assert telegram.button(f"☑️ {tag}")
+    await telegram.press("📊 مشاهده گزارش")
+    assert "مجموع مصرف انتخاب‌شده: 3.00 GB" in telegram.last.text
+    readings.append(sample("new", 10**9, 0))
+    await telegram.press("🔄 به‌روزرسانی گزارش")
+    assert "مجموع مصرف انتخاب‌شده: 4.00 GB" in telegram.last.text
+
+
+@pytest.mark.asyncio
+async def test_monitor_settings_are_persisted_through_telegram(telegram, manager):
+    from app.config import Settings
+    from app.services.monitoring_settings import MonitoringSettings
+
+    await telegram.text("/start")
+    await telegram.press("⚙️ تنظیمات")
+    assert "فاصلهٔ بررسی: 60 ثانیه" in telegram.last.text
+    await telegram.press("فعال‌کردن هشدارها")
+    assert "هشدار تغییر وضعیت: فعال" in telegram.last.text
+    await telegram.press("تغییر فاصلهٔ بررسی")
+    await telegram.text("۰")
+    assert "صحیح مثبت" in telegram.last.text
+    await telegram.text("۹۰")
+    await telegram.press("تغییر تعداد خطاهای متوالی")
+    await telegram.text("۲")
+    options = await MonitoringSettings(manager.sessions, Settings(_env_file=None)).get()
+    assert (options.interval, options.failure_threshold, options.notifications_enabled) == (90, 2, True)
+
+
+@pytest.mark.asyncio
+async def test_monitor_retries_and_notifies_only_at_confirmed_transitions(manager, monkeypatch):
+    from app.config import Settings
+    from app.services.monitoring import MonitorService
+    from app.services.monitoring_settings import MonitoringSettings
+
+    panel_id = await seed(manager, draft())
+    settings = MonitoringSettings(manager.sessions, Settings(_env_file=None))
+    await settings.update(failure_threshold=2, notifications_enabled=True)
+    alert = AsyncMock()
+    service = MonitorService(manager, settings, alert)
+    responses = []
+    calls = []
+
+    async def authenticate(self, *, two_factor_code=None):
+        calls.append(self.base_url)
+        if responses:
+            response = responses.pop(0)
+            if response is not None:
+                raise response
+
+    monkeypatch.setattr(MockAdapter, "authenticate", authenticate)
+    monkeypatch.setattr("app.services.monitoring._RETRY_DELAYS", (0, 0))
+    for cycle in range(3):
+        responses.extend(PanelUnavailable("قطع ارتباط") for _ in range(3))
+        await service.check_once()
+        assert alert.await_count == (0 if cycle == 0 else 1)
+
+    panel, _ = await manager.panel(panel_id)
+    assert panel.status == "offline"
+    assert panel.last_checked_at > panel.last_online_at
+    assert len(calls) == 9
+    outage = alert.await_args.args[0]
+    assert not outage.recovered
+
+    restarted = MonitorService(manager, settings, alert)
+    responses.extend(PanelUnavailable("قطع ارتباط") for _ in range(3))
+    await restarted.check_once()
+    assert alert.await_count == 1
+    await restarted.check_once()
+    recovery = alert.await_args.args[0]
+    assert recovery.recovered and recovery.outage_since == outage.outage_since
+    assert recovery.checked_at >= outage.checked_at
+    await restarted.check_once()
+    assert alert.await_count == 2
+    panel, _ = await manager.panel(panel_id)
+    assert panel.status == "online" and panel.last_online_at == panel.last_checked_at
+
+
+@pytest.mark.asyncio
+async def test_monitor_does_not_overlap_or_retry_an_authentication_failure(manager, monkeypatch):
+    from app.config import Settings
+    from app.services.monitoring import MonitorService
+    from app.services.monitoring_settings import MonitoringSettings
+
+    panel_id = await seed(manager, draft())
+    settings = MonitoringSettings(manager.sessions, Settings(_env_file=None))
+    await settings.update(failure_threshold=1, notifications_enabled=True)
+    alert = AsyncMock()
+    service = MonitorService(manager, settings, alert)
+    began = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def authenticate(self, *, two_factor_code=None):
+        calls.append(self.base_url)
+        began.set()
+        await release.wait()
+        raise TwoFactorRequired("کد ورود لازم است.")
+
+    monkeypatch.setattr(MockAdapter, "authenticate", authenticate)
+    first = asyncio.create_task(service.check_once())
+    try:
+        await asyncio.wait_for(began.wait(), timeout=1)
+        await asyncio.wait_for(service.check_once(), timeout=1)
+    finally:
+        release.set()
+        await first
+    assert len(calls) == 1
+    alert.assert_not_awaited()
+    assert (await manager.panel(panel_id))[0].status == "authentication_failed"
+
+
+@pytest.mark.asyncio
+async def test_alert_targets_only_authorized_telegram_ids_and_isolates_failed_delivery(manager):
+    from zoneinfo import ZoneInfo
+    from aiogram.exceptions import TelegramBadRequest
+    from app.handlers.monitor_alerts import send_monitor_alert
+    from app.services.monitoring import MonitorTransition
+
+    panel, _ = await manager.panel(await seed(manager, draft()))
+    now = datetime.now(UTC)
+    bot = Bot(BOT_TOKEN)
+    sent = []
+
+    async def send(user_id, text, **_kwargs):
+        sent.append((user_id, text))
+        if user_id == 7:
+            raise TelegramBadRequest(method=SendMessage(chat_id=user_id, text=text), message="test")
+
+    bot.send_message = send
+    async with bot:
+        await send_monitor_alert(bot, frozenset({7, 42}), ZoneInfo("UTC"), MonitorTransition(panel, now, now, False))
+    assert {user_id for user_id, _ in sent} == {7, 42}
+    assert all("هشدار قطع ارتباط" in text for _, text in sent)
+
+
+@pytest.mark.asyncio
+async def test_monitor_reuses_adapter_until_connection_changes_and_then_closes_it(manager):
+    from app.config import Settings
+    from app.services.monitoring import MonitorService
+    from app.services.monitoring_settings import MonitoringSettings
+
+    panel_id = await seed(manager, draft())
+    created = []
+    closed = []
+
+    class StatefulAdapter(MockAdapter):
+        def __init__(self, base_url, password):
+            super().__init__(base_url, password)
+            created.append(self)
+
+        async def close(self):
+            closed.append(self)
+
+    manager.adapter_factory = lambda _type, _version, url, _username, password, **kwargs: StatefulAdapter(url, password)
+    options = MonitoringSettings(manager.sessions, Settings(_env_file=None))
+    monitor = MonitorService(manager, options, AsyncMock())
+    await monitor.check_once()
+    await monitor.check_once()
+    assert len(created) == 1 and not closed
+    old = await manager.edit_snapshot(panel_id)
+    changed = replace(old.data, connection=replace(old.data.connection, base_url="https://replacement.example/"))
+    await manager.save(changed, await manager.check(changed.connection), original=old)
+    assert len(created) == 2 and closed == [created[1]]
+    await monitor.check_once()
+    assert len(created) == 3 and closed == [created[1], created[0]]
+    await monitor.close()
+    assert closed == [created[1], created[0], created[2]]

@@ -2,26 +2,24 @@ from datetime import UTC, datetime
 
 import pytest
 
-from app.config import TrafficUnitMode
 from app.database.models import Panel
 from app.panels.base import AdminScope, AdminTraffic, AdminTrafficReport, OutboundTraffic, PanelAdmin, PanelProtocolError
-from app.services.traffic_service import OutboundSnapshot, TrafficScale, build_admin_usage, build_outbound_report, format_bytes
+from app.services.traffic_service import OutboundSnapshot, build_admin_usage, build_outbound_report, format_bytes
 
 
 @pytest.mark.parametrize(
-    ("value", "mode", "scale", "expected"),
+    ("value", "expected"),
     [
-        (1_000_000, TrafficUnitMode.DECIMAL, None, "1.00 MB"),
-        (1024**3, TrafficUnitMode.BINARY, None, "1.00 GiB"),
-        (1024**4, TrafficUnitMode.BINARY, TrafficScale.MB, "1,048,576.00 MiB"),
-        (10**12, TrafficUnitMode.DECIMAL, TrafficScale.TB, "1.00 TB"),
-        (1, TrafficUnitMode.DECIMAL, TrafficScale.TB, "<0.01 TB"),
-        (0, TrafficUnitMode.BINARY, TrafficScale.MB, "0.00 MiB"),
-        (1_005_000_000, TrafficUnitMode.DECIMAL, TrafficScale.GB, "1.01 GB"),
+        (1_000_000_000, "1.00 GB"),
+        (1024**3, "1.07 GB"),
+        (10**12, "1,000.00 GB"),
+        (1, "<0.01 GB"),
+        (0, "0.00 GB"),
+        (1_005_000_000, "1.01 GB"),
     ],
 )
-def test_byte_formatting_uses_exact_conversion(value, mode, scale, expected):
-    assert format_bytes(value, mode, scale) == expected
+def test_byte_formatting_uses_decimal_gigabytes(value, expected):
+    assert format_bytes(value) == expected
 
 
 def test_reports_sum_raw_integers_once_and_keep_missing_distinct_from_zero():

@@ -9,17 +9,16 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from pydantic import SecretStr
 
-from app.config import TrafficUnitMode
 from app.database.models import Panel
 from app.handlers.panel_ui import answer_callback, delete_secret_message, render, time_text
 from app.handlers.pricing import start_cost_report
-from app.handlers.traffic_ui import page_buttons, source_label, source_page_index, source_page_slice, unit_buttons
+from app.handlers.traffic_ui import page_buttons, source_label, source_page_index, source_page_slice
 from app.keyboards.panels import action, menu
 from app.panels.base import PanelError, TrafficUnavailable, TwoFactorRequired
 from app.services.panel_manager import PanelChanged, PanelManager
 from app.services.pricing import PanelConsumption, PricingInput
 from app.services.traffic_service import (
-    OutboundSnapshot, TrafficScale, TrafficService, build_outbound_report, format_bytes,
+    OutboundSnapshot, TrafficService, build_outbound_report, format_bytes,
 )
 
 
@@ -41,11 +40,11 @@ class OutboundFlow:
     nonce: str = field(default_factory=lambda: secrets.token_hex(5))
     snapshot: OutboundSnapshot | None = None
     selected: frozenset[str] | None = None
+    follow_defaults: bool = True
     source_page: int = 0
     report_page: int = 0
     report_after_read: bool = False
     open_cost_on_report: bool = False
-    scale: TrafficScale | None = None
     view: str = "select"
 
     def button(self, text: str, operation: str, item: int = 0) -> InlineKeyboardButton:
@@ -92,6 +91,8 @@ async def _show_selection(
         f"📊 خروجی‌های {flow.panel.name}\n"
         f"خروجی‌های موردنظر را انتخاب کنید. تعداد انتخاب‌شده: {len(flow.selected)}"
     )
+    if flow.follow_defaults and not flow.snapshot.defaults:
+        text += "\nپیش‌فرض این پنل همهٔ خروجی‌های دارای آمار است."
     if missing:
         text += f"\nآمار {len(missing)} خروجی انتخاب‌شده در دسترس نیست."
     stale_defaults = flow.snapshot.defaults - flow.snapshot.available
@@ -103,7 +104,7 @@ async def _show_selection(
 
 
 async def _show_report(
-    message: Message, state: FSMContext, flow: OutboundFlow, mode: TrafficUnitMode, timezone: ZoneInfo,
+    message: Message, state: FSMContext, flow: OutboundFlow, timezone: ZoneInfo,
 ) -> None:
     assert flow.snapshot is not None and flow.selected is not None
     flow.view = "report"
@@ -119,7 +120,7 @@ async def _show_report(
         text.append("مجموع مصرف در دسترس نیست.")
     else:
         label = "مجموع مصرف خروجی‌های دارای آمار" if report.missing else "مجموع مصرف انتخاب‌شده"
-        text.append(f"{label}: {format_bytes(report.total_bytes, mode, flow.scale)}")
+        text.append(f"{label}: {format_bytes(report.total_bytes)}")
     if report.missing:
         text.append(f"⚠️ گزارش ناقص است. آمار {len(report.missing)} خروجی در دسترس نیست.")
     text.append("اگر یک ترافیک در چند خروجی ثبت شده باشد، ممکن است در مجموع چند بار شمرده شود.")
@@ -129,23 +130,22 @@ async def _show_report(
         else:
             text.append(
                 f"{source_label(tag)}\n"
-                f"آپلود: {format_bytes(sample.upload_bytes, mode, flow.scale)} | "
-                f"دانلود: {format_bytes(sample.download_bytes, mode, flow.scale)}\n"
-                f"مصرف کل: {format_bytes(sample.total_bytes, mode, flow.scale)}\n"
+                f"آپلود: {format_bytes(sample.upload_bytes)} | "
+                f"دانلود: {format_bytes(sample.download_bytes)}\n"
+                f"مصرف کل: {format_bytes(sample.total_bytes)}\n"
                 f"زمان دریافت: {time_text(sample.retrieved_at, timezone)}"
             )
     rows = []
     navigation = page_buttons(flow.button, "report_page", flow.report_page, len(entries))
     if navigation:
         rows.append(navigation)
-    rows.append(unit_buttons(flow.button, mode))
     rows.append([flow.button("🔄 به‌روزرسانی گزارش", "refresh"), flow.button("↩️ بازگشت به انتخاب", "select")])
     rows.append([flow.button("💰 محاسبه هزینه", "cost")])
     await _show(message, state, flow, "\n\n".join(text), *rows)
 
 
 async def _open_cost(
-    message: Message, state: FSMContext, flow: OutboundFlow, manager: PanelManager, mode: TrafficUnitMode,
+    message: Message, state: FSMContext, flow: OutboundFlow, manager: PanelManager,
 ) -> None:
     assert flow.snapshot is not None and flow.selected is not None
     report = build_outbound_report(flow.snapshot, flow.selected)
@@ -155,7 +155,7 @@ async def _open_cost(
     flow.open_cost_on_report = False
     await state.set_data({"outbound_flow": flow})
     await start_cost_report(
-        message, state, manager, PricingInput((reading,), measured_at), mode, flow,
+        message, state, manager, PricingInput((reading,), measured_at), flow,
         flow.button("↩️ بازگشت به گزارش مصرف", "report_page", flow.report_page),
     )
 
@@ -170,7 +170,7 @@ async def _panel_changed(message: Message, state: FSMContext, flow: OutboundFlow
 
 async def _fetch(
     message: Message, state: FSMContext, flow: OutboundFlow, service: TrafficService,
-    mode: TrafficUnitMode, timezone: ZoneInfo, *, code: SecretStr | None = None,
+    timezone: ZoneInfo, *, code: SecretStr | None = None,
 ) -> None:
     flow.nonce = secrets.token_hex(5)
     flow.snapshot = None
@@ -190,16 +190,16 @@ async def _fetch(
         return
     flow.snapshot = snapshot
     flow.panel = snapshot.panel
-    if flow.selected is None:
-        flow.selected = snapshot.defaults
+    if flow.follow_defaults:
+        flow.selected = snapshot.defaults or snapshot.available | (flow.selected or frozenset())
     if flow.report_after_read:
-        await _show_report(message, state, flow, mode, timezone)
+        await _show_report(message, state, flow, timezone)
     else:
         await _show_selection(message, state, flow)
 
 
 async def start_outbound_report(
-    message: Message, state: FSMContext, panel: Panel, manager: PanelManager, mode: TrafficUnitMode, timezone: ZoneInfo,
+    message: Message, state: FSMContext, panel: Panel, manager: PanelManager, timezone: ZoneInfo,
     *, for_cost: bool = False,
 ) -> None:
     if panel.panel_type != "sanaei":
@@ -209,10 +209,10 @@ async def start_outbound_report(
         )
         return
     flow = OutboundFlow(panel, message.message_id, open_cost_on_report=for_cost)
-    await _fetch(message, state, flow, TrafficService(manager), mode, timezone)
+    await _fetch(message, state, flow, TrafficService(manager), timezone)
 
 
-def make_outbound_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> Router:
+def make_outbound_router(*, timezone: ZoneInfo) -> Router:
     router = Router(name="outbound-traffic")
 
     @router.callback_query(OutboundAction.filter())
@@ -232,7 +232,7 @@ def make_outbound_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> Router
         if command == "refresh" and flow.view in {"select", "report", "error"}:
             if flow.view != "error":
                 flow.report_after_read = flow.view == "report"
-            await _fetch(message, state, flow, service, mode, timezone)
+            await _fetch(message, state, flow, service, timezone)
             return
 
         snapshot = flow.snapshot
@@ -241,14 +241,18 @@ def make_outbound_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> Router
         if flow.view == "select":
             if command == "toggle" and 0 <= item < len(snapshot.samples):
                 flow.selected ^= frozenset({snapshot.samples[item].tag})
+                flow.follow_defaults = False
             elif command == "source_page":
                 flow.source_page = item
             elif command == "defaults":
-                flow.selected = snapshot.defaults
+                flow.selected = snapshot.defaults or snapshot.available
+                flow.follow_defaults = True
             elif command == "clear":
                 flow.selected = frozenset()
+                flow.follow_defaults = False
             elif command == "prune":
                 flow.selected &= snapshot.available
+                flow.follow_defaults = False
             elif command == "save":
                 try:
                     flow.snapshot = await service.save_outbound_defaults(snapshot, flow.selected)
@@ -271,27 +275,25 @@ def make_outbound_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> Router
                 else:
                     flow.report_page = 0
                     if flow.open_cost_on_report:
-                        await _open_cost(message, state, flow, panel_manager, mode)
+                        await _open_cost(message, state, flow, panel_manager)
                     else:
-                        await _show_report(message, state, flow, mode, timezone)
+                        await _show_report(message, state, flow, timezone)
                 return
             else:
                 return
             await _show_selection(message, state, flow)
         elif flow.view == "report":
             if command == "cost":
-                await _open_cost(message, state, flow, panel_manager, mode)
+                await _open_cost(message, state, flow, panel_manager)
                 return
             if command == "select":
                 await _show_selection(message, state, flow)
                 return
             if command == "report_page":
                 flow.report_page = item
-            elif command == "unit" and 0 <= item <= len(TrafficScale):
-                flow.scale = tuple(TrafficScale)[item - 1] if item else None
             else:
                 return
-            await _show_report(message, state, flow, mode, timezone)
+            await _show_report(message, state, flow, timezone)
 
     @router.message(OutboundState.code)
     async def outbound_code(message: Message, state: FSMContext, panel_manager: PanelManager) -> None:
@@ -303,6 +305,6 @@ def make_outbound_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> Router
         if len(code) != 6 or not code.isascii() or not code.isdecimal():
             await _show(message, state, flow, "کد باید شش رقم داشته باشد.")
             return
-        await _fetch(message, state, flow, TrafficService(panel_manager), mode, timezone, code=SecretStr(code))
+        await _fetch(message, state, flow, TrafficService(panel_manager), timezone, code=SecretStr(code))
 
     return router

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from app.config import Settings, TrafficUnitMode
+from app.config import Settings
 from app.main import main
 
 
@@ -19,7 +19,6 @@ def test_settings_defaults():
 
     assert settings.database_path == Path("data/vpn-panel-manager.sqlite3")
     assert settings.monitoring_interval == 60
-    assert settings.traffic_unit_mode is TrafficUnitMode.DECIMAL
     assert settings.display_timezone == "UTC"
 
 
@@ -37,7 +36,7 @@ def test_environment_overrides_dotenv(monkeypatch):
 
     assert settings.monitoring_interval == 90
     assert settings.display_timezone == "Asia/Tehran"
-    assert settings.traffic_unit_mode is TrafficUnitMode.BINARY
+    assert not hasattr(settings, "traffic_unit_mode")
     assert settings.database_path == Path("data/custom.sqlite3")
 
 
@@ -49,7 +48,6 @@ def test_environment_overrides_dotenv(monkeypatch):
         ("REQUEST_TIMEOUT", "inf"),
         ("FAILURE_THRESHOLD", "0"),
         ("DISPLAY_TIMEZONE", "Invalid/Zone"),
-        ("TRAFFIC_UNIT_MODE", "unknown"),
         ("DATABASE_PATH", ""),
     ],
 )

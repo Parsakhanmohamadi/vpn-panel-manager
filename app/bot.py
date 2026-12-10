@@ -1,16 +1,23 @@
+import asyncio
+from functools import partial
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 from aiogram.fsm.strategy import FSMStrategy
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.config import Settings, TrafficUnitMode
+from app.config import Settings
+from app.database.models import PanelMonitorState
 from app.database.session import make_engine
+from app.handlers.monitor_alerts import send_monitor_alert
 from app.handlers.panels import make_panel_router
 
 from app.handlers.start import make_start_router
 from app.middlewares.auth import AuthMiddleware
+from app.services.monitoring import MonitorService
+from app.services.monitoring_settings import MonitoringSettings
 from app.services.panel_manager import PanelManager
 from app.services.security import CredentialCipher
 
@@ -19,8 +26,8 @@ def create_dispatcher(
     authorized_user_ids: frozenset[int],
     *,
     panel_manager: PanelManager | None = None,
+    monitoring_settings: MonitoringSettings | None = None,
     timezone: ZoneInfo = ZoneInfo("UTC"),
-    traffic_unit_mode: TrafficUnitMode = TrafficUnitMode.DECIMAL,
 ) -> Dispatcher:
     dispatcher = Dispatcher(
         disable_fsm=True,
@@ -33,7 +40,10 @@ def create_dispatcher(
     dispatcher.include_router(make_start_router(management_enabled=panel_manager is not None))
     if panel_manager is not None:
         dispatcher["panel_manager"] = panel_manager
-        dispatcher.include_router(make_panel_router(timezone=timezone, traffic_unit_mode=traffic_unit_mode))
+        dispatcher["monitoring_settings"] = monitoring_settings or MonitoringSettings(
+            panel_manager.sessions, Settings(_env_file=None),
+        )
+        dispatcher.include_router(make_panel_router(timezone=timezone))
     return dispatcher
 
 
@@ -49,15 +59,25 @@ async def run_bot(token: str, authorized_user_ids: frozenset[int], settings: Set
             allowed_private_networks=settings.private_networks, ca_file=settings.ca_file,
         )
         await manager.page(0, 1)
+        async with manager.sessions() as session:
+            await session.execute(select(PanelMonitorState.panel_id).limit(0))
+        options = MonitoringSettings(manager.sessions, settings)
+        timezone = ZoneInfo(settings.display_timezone)
         dispatcher = create_dispatcher(
-            authorized_user_ids, panel_manager=manager, timezone=ZoneInfo(settings.display_timezone),
-            traffic_unit_mode=settings.traffic_unit_mode,
+            authorized_user_ids, panel_manager=manager, monitoring_settings=options, timezone=timezone,
         )
         async with Bot(token=token) as bot:
-            await dispatcher.start_polling(
-                bot,
-                allowed_updates=["message", "callback_query"],
-                close_bot_session=False,
-            )
+            monitor = MonitorService(manager, options, partial(send_monitor_alert, bot, authorized_user_ids, timezone))
+            background = asyncio.create_task(monitor.run())
+            try:
+                await dispatcher.start_polling(
+                    bot,
+                    allowed_updates=["message", "callback_query"],
+                    close_bot_session=False,
+                )
+            finally:
+                background.cancel()
+                await asyncio.gather(background, return_exceptions=True)
+                await monitor.close()
     finally:
         await engine.dispose()

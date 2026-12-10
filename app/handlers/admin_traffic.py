@@ -9,16 +9,15 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 
-from app.config import TrafficUnitMode
 from app.database.models import Panel
 from app.handlers.panel_ui import answer_callback, render, time_text
 from app.handlers.pricing import start_cost_report
-from app.handlers.traffic_ui import ADMIN_SCOPE_TEXT, page_buttons, source_label, source_page_index, source_page_slice, unit_buttons
+from app.handlers.traffic_ui import ADMIN_SCOPE_TEXT, page_buttons, source_label, source_page_index, source_page_slice
 from app.keyboards.panels import action, menu
 from app.panels.base import PanelError
 from app.services.panel_manager import PanelChanged, PanelManager
 from app.services.pricing import PanelConsumption, PricingInput
-from app.services.traffic_service import AdminSnapshot, AdminUsage, TrafficScale, TrafficService, format_bytes
+from app.services.traffic_service import AdminSnapshot, AdminUsage, TrafficService, format_bytes
 
 
 
@@ -43,7 +42,6 @@ class AdminFlow:
     source_page: int = 0
     report_page: int = 0
     open_cost_on_report: bool = False
-    scale: TrafficScale | None = None
     view: str = "select"
 
     def button(self, text: str, operation: str, item: int = 0) -> InlineKeyboardButton:
@@ -133,7 +131,7 @@ async def _read_directory(message: Message, state: FSMContext, flow: AdminFlow, 
 
 
 async def _show_report(
-    message: Message, state: FSMContext, flow: AdminFlow, mode: TrafficUnitMode, timezone: ZoneInfo,
+    message: Message, state: FSMContext, flow: AdminFlow, timezone: ZoneInfo,
 ) -> None:
     assert flow.report is not None
     flow.view = "report"
@@ -151,14 +149,14 @@ async def _show_report(
         lines.append("مجموع مصرف در دسترس نیست.")
     else:
         label = "مجموع مصرف ادمین‌های دارای آمار" if report.unavailable else "مجموع مصرف انتخاب‌شده"
-        lines.append(f"{label}: {format_bytes(total, mode, flow.scale)}")
+        lines.append(f"{label}: {format_bytes(total)}")
     if report.unavailable:
         lines.append(f"⚠️ گزارش ناقص است. آمار {report.unavailable} ادمین در دسترس نیست.")
     for admin_id, sample in entries[source_page_slice(flow.report_page)]:
         if sample is None:
             lines.append(f"شناسهٔ {admin_id}\nادمین در پاسخ فعلی قابل مشاهده نیست.")
             continue
-        usage = format_bytes(sample.used_bytes, mode, flow.scale) if sample.used_bytes is not None else "در دسترس نیست"
+        usage = format_bytes(sample.used_bytes) if sample.used_bytes is not None else "در دسترس نیست"
         lines.append(
             f"👤 {source_label(sample.admin.username)}\n📦 مصرف جاری: {usage}\n"
             f"زمان دریافت: {time_text(sample.retrieved_at, timezone)}"
@@ -167,14 +165,13 @@ async def _show_report(
     navigation = page_buttons(flow.button, "report_page", flow.report_page, len(entries))
     if navigation:
         rows.append(navigation)
-    rows.append(unit_buttons(flow.button, mode))
     rows.append([flow.button("🔄 به‌روزرسانی گزارش", "refresh"), flow.button("↩️ بازگشت به انتخاب", "directory")])
     rows.append([flow.button("💰 محاسبه هزینه", "cost")])
     await _show(message, state, flow, "\n\n".join(lines), *rows)
 
 
 async def _open_cost(
-    message: Message, state: FSMContext, flow: AdminFlow, manager: PanelManager, mode: TrafficUnitMode,
+    message: Message, state: FSMContext, flow: AdminFlow, manager: PanelManager,
 ) -> None:
     assert flow.report is not None
     report = flow.report
@@ -184,14 +181,14 @@ async def _open_cost(
     flow.open_cost_on_report = False
     await state.set_data({"admin_flow": flow})
     await start_cost_report(
-        message, state, manager, PricingInput((reading,), measured_at), mode, flow,
+        message, state, manager, PricingInput((reading,), measured_at), flow,
         flow.button("↩️ بازگشت به گزارش مصرف", "report_page", flow.report_page),
     )
 
 
 async def _read_usage(
     message: Message, state: FSMContext, flow: AdminFlow, service: TrafficService,
-    mode: TrafficUnitMode, timezone: ZoneInfo,
+    timezone: ZoneInfo,
 ) -> None:
     flow.nonce = secrets.token_hex(5)
     flow.report = None
@@ -206,9 +203,9 @@ async def _read_usage(
                     [flow.button("↩️ بازگشت به انتخاب", "directory")])
     else:
         if flow.open_cost_on_report:
-            await _open_cost(message, state, flow, service.panels, mode)
+            await _open_cost(message, state, flow, service.panels)
         else:
-            await _show_report(message, state, flow, mode, timezone)
+            await _show_report(message, state, flow, timezone)
 
 
 async def start_admin_report(
@@ -218,7 +215,7 @@ async def start_admin_report(
     await _read_directory(message, state, flow, TrafficService(manager))
 
 
-def make_admin_traffic_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> Router:
+def make_admin_traffic_router(*, timezone: ZoneInfo) -> Router:
     router = Router(name="admin-traffic")
 
     @router.callback_query(AdminAction.filter())
@@ -239,19 +236,17 @@ def make_admin_traffic_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> R
             await _read_directory(message, state, flow, service)
             return
         if flow.view in {"report", "report_error"} and command == "refresh":
-            await _read_usage(message, state, flow, service, mode, timezone)
+            await _read_usage(message, state, flow, service, timezone)
             return
         if flow.view == "report":
             if command == "cost":
-                await _open_cost(message, state, flow, panel_manager, mode)
+                await _open_cost(message, state, flow, panel_manager)
                 return
             if command == "report_page":
                 flow.report_page = item
-            elif command == "unit" and 0 <= item <= len(TrafficScale):
-                flow.scale = tuple(TrafficScale)[item - 1] if item else None
             else:
                 return
-            await _show_report(message, state, flow, mode, timezone)
+            await _show_report(message, state, flow, timezone)
             return
 
         snapshot = flow.snapshot
@@ -287,7 +282,7 @@ def make_admin_traffic_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> R
                 await _show_selection(message, state, flow, notice="دست‌کم یک ادمین انتخاب کنید.")
             else:
                 flow.report_page = 0
-                await _read_usage(message, state, flow, service, mode, timezone)
+                await _read_usage(message, state, flow, service, timezone)
             return
         else:
             return

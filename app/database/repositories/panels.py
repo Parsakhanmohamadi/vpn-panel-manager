@@ -6,7 +6,7 @@ from pydantic import SecretStr
 from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.models import Panel, Tariff, TrafficSource, utc_now
+from app.database.models import Panel, PanelMonitorState, Tariff, TrafficSource, utc_now
 from app.panels.urls import validate_panel_base_url
 from app.services.security import CredentialCipher
 
@@ -139,6 +139,9 @@ class PanelRepository:
             update(Panel).where(self._revision(panel)).values(name=name, **connection)
         )
         return bool(result.rowcount)
+
+    async def reset_monitor(self, panel_id: int) -> None:
+        await self.session.execute(delete(PanelMonitorState).where(PanelMonitorState.panel_id == panel_id))
 
     async def delete(self, panel: Panel) -> bool:
         result = await self.session.execute(delete(Panel).where(self._revision(panel)))

@@ -1,15 +1,15 @@
 import secrets
 from zoneinfo import ZoneInfo
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command, ExceptionTypeFilter
 from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, ErrorEvent, InlineKeyboardButton, Message
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.config import TrafficUnitMode
 from app.handlers.admin_traffic import make_admin_traffic_router, start_admin_report
+from app.handlers.monitoring_settings import make_monitoring_settings_router, show_monitoring_settings
 from app.handlers.multi_panel_traffic import make_multi_panel_router, start_multi_panel_report
 from app.handlers.outbound_traffic import make_outbound_router, start_outbound_report
 from app.handlers.panel_form import PanelForm, make_form_router, panel_label, show_step, start_manual_code
@@ -18,6 +18,7 @@ from app.handlers.pricing import make_pricing_router, start_tariff_settings
 from app.handlers.traffic_ui import show_traffic_modes, show_traffic_panels
 from app.keyboards.panels import PanelAction, action, main_menu, menu
 from app.panels.base import PanelHealth
+from app.services.monitoring_settings import MonitoringSettings
 from app.services.panel_manager import STATUS_TEXT, PanelChanged, PanelManager
 from app.services.security import CredentialProtectionError
 
@@ -83,7 +84,7 @@ async def _show_detail(message: Message, manager: PanelManager, panel_id: int, t
                  screen=message.message_id)
 
 
-def make_panel_router(*, timezone: ZoneInfo, traffic_unit_mode: TrafficUnitMode = TrafficUnitMode.DECIMAL) -> Router:
+def make_panel_router(*, timezone: ZoneInfo) -> Router:
     router = Router(name="panel-management")
 
     @router.message(Command("cancel"))
@@ -105,9 +106,10 @@ def make_panel_router(*, timezone: ZoneInfo, traffic_unit_mode: TrafficUnitMode 
         await state.clear()
         await _show_list(message, panel_manager, 0, timezone, notice="پنل از فهرست محلی ربات حذف شد.")
 
-    @router.callback_query(PanelAction.filter())
+    @router.callback_query(PanelAction.filter(~F.action.in_({"monitor_notifications", "monitor_interval", "monitor_threshold"})))
     async def panel_action(
-        callback: CallbackQuery, callback_data: PanelAction, state: FSMContext, panel_manager: PanelManager
+        callback: CallbackQuery, callback_data: PanelAction, state: FSMContext, panel_manager: PanelManager,
+        monitoring_settings: MonitoringSettings,
     ) -> None:
         message = await answer_callback(callback)
         operation, item = callback_data.action, callback_data.item
@@ -160,7 +162,7 @@ def make_panel_router(*, timezone: ZoneInfo, traffic_unit_mode: TrafficUnitMode 
                     await start_admin_report(message, state, panel, panel_manager, for_cost=operation == "cost")
                 else:
                     await start_outbound_report(
-                        message, state, panel, panel_manager, traffic_unit_mode, timezone, for_cost=operation == "cost",
+                        message, state, panel, panel_manager, timezone, for_cost=operation == "cost",
                     )
             case "traffic" | "cost":
                 await show_traffic_modes(message, for_cost=operation == "cost")
@@ -172,10 +174,9 @@ def make_panel_router(*, timezone: ZoneInfo, traffic_unit_mode: TrafficUnitMode 
                     for_cost=operation.startswith("cost_"),
                 )
             case "tariffs":
-                await start_tariff_settings(message, state, panel_manager, item, traffic_unit_mode)
+                await start_tariff_settings(message, state, panel_manager, item)
             case "settings":
-                text = f"منطقهٔ زمانی نمایش: {timezone.key}\nویرایش تنظیمات در مرحلهٔ پایش اضافه می‌شود."
-                await render(message, text, menu([action("↩️ منوی اصلی", "home")]), screen=message.message_id)
+                await show_monitoring_settings(message, monitoring_settings, timezone)
 
     @router.error(ExceptionTypeFilter(PanelChanged, CredentialProtectionError, SQLAlchemyError))
     async def management_error(event: ErrorEvent, state: FSMContext) -> None:
@@ -192,8 +193,9 @@ def make_panel_router(*, timezone: ZoneInfo, traffic_unit_mode: TrafficUnitMode 
             await render(message, text, menu([action("↩️ مدیریت پنل‌ها", "list")]), screen=screen)
 
     router.include_router(make_form_router())
-    router.include_router(make_outbound_router(mode=traffic_unit_mode, timezone=timezone))
-    router.include_router(make_admin_traffic_router(mode=traffic_unit_mode, timezone=timezone))
-    router.include_router(make_multi_panel_router(mode=traffic_unit_mode, timezone=timezone))
-    router.include_router(make_pricing_router(mode=traffic_unit_mode, timezone=timezone))
+    router.include_router(make_outbound_router(timezone=timezone))
+    router.include_router(make_admin_traffic_router(timezone=timezone))
+    router.include_router(make_multi_panel_router(timezone=timezone))
+    router.include_router(make_pricing_router(timezone=timezone))
+    router.include_router(make_monitoring_settings_router(timezone=timezone))
     return router
