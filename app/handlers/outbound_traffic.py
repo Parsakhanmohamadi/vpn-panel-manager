@@ -11,17 +11,14 @@ from pydantic import SecretStr
 
 from app.config import TrafficUnitMode
 from app.database.models import Panel
-from app.handlers.panel_form import panel_label
 from app.handlers.panel_ui import answer_callback, delete_secret_message, render, time_text
+from app.handlers.traffic_ui import page_buttons, source_label, source_page_index, source_page_slice, unit_buttons
 from app.keyboards.panels import action, menu
 from app.panels.base import PanelError, TrafficUnavailable, TwoFactorRequired
 from app.services.panel_manager import PanelChanged, PanelManager
 from app.services.traffic_service import (
-    OutboundSnapshot, TrafficScale, TrafficService, build_outbound_report, format_bytes, unit_label,
+    OutboundSnapshot, TrafficScale, TrafficService, build_outbound_report, format_bytes,
 )
-
-_PANEL_PAGE_SIZE = 8
-_SOURCE_PAGE_SIZE = 6
 
 
 class OutboundAction(CallbackData, prefix="ob"):
@@ -57,42 +54,6 @@ class OutboundFlow:
         return [action("↩️ جزئیات پنل", "detail", self.panel.id), action("✖️ لغو", "home")]
 
 
-def _tag_text(tag: str) -> str:
-    text = " ".join(tag.splitlines())
-    return text if len(text) <= 120 else f"{text[:119]}…"
-
-
-def _page_buttons(flow: OutboundFlow, operation: str, page: int, total: int) -> list[InlineKeyboardButton]:
-    buttons = []
-    if page:
-        buttons.append(flow.button("◀️ قبلی", operation, page - 1))
-    if (page + 1) * _SOURCE_PAGE_SIZE < total:
-        buttons.append(flow.button("بعدی ▶️", operation, page + 1))
-    return buttons
-
-
-def _page_index(page: int, count: int) -> int:
-    return max(0, min(page, (count - 1) // _SOURCE_PAGE_SIZE))
-
-
-async def show_outbound_panels(message: Message, manager: PanelManager, page: int) -> None:
-    panels, total, page = await manager.page(page, _PANEL_PAGE_SIZE, panel_type="sanaei")
-    rows = [
-        [action(f"{panel.name} | {panel_label(panel.panel_type, panel.panel_version)}", "traffic", panel.id)]
-        for panel in panels
-    ]
-    navigation = []
-    if page:
-        navigation.append(action("◀️ قبلی", "traffic_page", page - 1))
-    if (page + 1) * _PANEL_PAGE_SIZE < total:
-        navigation.append(action("بعدی ▶️", "traffic_page", page + 1))
-    if navigation:
-        rows.append(navigation)
-    rows.append([action("↩️ منوی اصلی", "home")])
-    text = "📊 یک پنل ثنایی را برای گزارش مصرف انتخاب کنید." if panels else "پنل ثنایی ثبت نشده است."
-    await render(message, text, menu(*rows), screen=message.message_id)
-
-
 async def _show(
     message: Message, state: FSMContext, flow: OutboundFlow, text: str, *rows: list[InlineKeyboardButton],
 ) -> None:
@@ -107,13 +68,13 @@ async def _show_selection(
     assert flow.snapshot is not None and flow.selected is not None
     flow.view = "select"
     samples = flow.snapshot.samples
-    flow.source_page = _page_index(flow.source_page, len(samples))
-    start = flow.source_page * _SOURCE_PAGE_SIZE
+    flow.source_page = source_page_index(flow.source_page, len(samples))
+    span = source_page_slice(flow.source_page)
     rows = []
-    for index, sample in enumerate(samples[start : start + _SOURCE_PAGE_SIZE], start=start):
+    for index, sample in enumerate(samples[span], start=span.start):
         mark = "☑️" if sample.tag in flow.selected else "⬜"
-        rows.append([flow.button(f"{mark} {_tag_text(sample.tag)}", "toggle", index)])
-    navigation = _page_buttons(flow, "source_page", flow.source_page, len(samples))
+        rows.append([flow.button(f"{mark} {source_label(sample.tag)}", "toggle", index)])
+    navigation = page_buttons(flow.button, "source_page", flow.source_page, len(samples))
     if navigation:
         rows.append(navigation)
     missing = flow.selected - flow.snapshot.available
@@ -146,8 +107,7 @@ async def _show_report(
     report = build_outbound_report(flow.snapshot, flow.selected)
     entries = [(sample.tag, sample) for sample in report.samples]
     entries.extend((tag, None) for tag in sorted(report.missing))
-    flow.report_page = _page_index(flow.report_page, len(entries))
-    start = flow.report_page * _SOURCE_PAGE_SIZE
+    flow.report_page = source_page_index(flow.report_page, len(entries))
     text = [
         f"📊 گزارش خروجی‌های {flow.panel.name}",
         "منبع: شمارنده‌های تجمعی Outbound در ثنایی. شروع دوره در پاسخ پنل مشخص نیست.",
@@ -160,25 +120,22 @@ async def _show_report(
     if report.missing:
         text.append(f"⚠️ گزارش ناقص است. آمار {len(report.missing)} خروجی در دسترس نیست.")
     text.append("اگر یک ترافیک در چند خروجی ثبت شده باشد، ممکن است در مجموع چند بار شمرده شود.")
-    for tag, sample in entries[start : start + _SOURCE_PAGE_SIZE]:
+    for tag, sample in entries[source_page_slice(flow.report_page)]:
         if sample is None:
-            text.append(f"{_tag_text(tag)}\nآمار در دسترس نیست.")
+            text.append(f"{source_label(tag)}\nآمار در دسترس نیست.")
         else:
             text.append(
-                f"{_tag_text(tag)}\n"
+                f"{source_label(tag)}\n"
                 f"آپلود: {format_bytes(sample.upload_bytes, mode, flow.scale)} | "
                 f"دانلود: {format_bytes(sample.download_bytes, mode, flow.scale)}\n"
                 f"مصرف کل: {format_bytes(sample.total_bytes, mode, flow.scale)}\n"
                 f"زمان دریافت: {time_text(sample.retrieved_at, timezone)}"
             )
     rows = []
-    navigation = _page_buttons(flow, "report_page", flow.report_page, len(entries))
+    navigation = page_buttons(flow.button, "report_page", flow.report_page, len(entries))
     if navigation:
         rows.append(navigation)
-    rows.append(
-        [flow.button("خودکار", "unit")]
-        + [flow.button(unit_label(mode, scale), "unit", number) for number, scale in enumerate(TrafficScale, start=1)]
-    )
+    rows.append(unit_buttons(flow.button, mode))
     rows.append([flow.button("🔄 به‌روزرسانی گزارش", "refresh"), flow.button("↩️ بازگشت به انتخاب", "select")])
     await _show(message, state, flow, "\n\n".join(text), *rows)
 
@@ -226,7 +183,7 @@ async def start_outbound_report(
 ) -> None:
     if panel.panel_type != "sanaei":
         await render(
-            message, "گزارش مصرف مدیران پاسارگارد در مرحلهٔ بعد اضافه می‌شود.",
+            message, "گزارش خروجی برای این نوع پنل در دسترس نیست.",
             menu([action("↩️ جزئیات پنل", "detail", panel.id)]), screen=message.message_id,
         )
         return

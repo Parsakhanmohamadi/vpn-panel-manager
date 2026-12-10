@@ -89,12 +89,12 @@ class PanelManager:
         self.adapter_factory = adapter_factory
         self.check_slots = asyncio.Semaphore(concurrency)
 
-    async def page(self, page: int, size: int, *, panel_type: str | None = None) -> tuple[list[Panel], int, int]:
+    async def page(self, page: int, size: int) -> tuple[list[Panel], int, int]:
         async with self.sessions() as session:
             repo = PanelRepository(session, self.cipher)
-            total = await repo.count(panel_type=panel_type)
+            total = await repo.count()
             page = max(0, min(page, (total - 1) // size))
-            return await repo.list(offset=page * size, limit=size, panel_type=panel_type), total, page
+            return await repo.list(offset=page * size, limit=size), total, page
 
     async def panel(self, panel_id: int) -> tuple[Panel, tuple[int, int, int]]:
         async with self.sessions() as session:

@@ -1,0 +1,271 @@
+import secrets
+from dataclasses import dataclass, field
+from zoneinfo import ZoneInfo
+
+from aiogram import Router
+from aiogram.filters.callback_data import CallbackData
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
+
+from app.config import TrafficUnitMode
+from app.database.models import Panel
+from app.handlers.panel_ui import answer_callback, render, time_text
+from app.handlers.traffic_ui import page_buttons, source_label, source_page_index, source_page_slice, unit_buttons
+from app.keyboards.panels import action, menu
+from app.panels.base import AdminScope, PanelError
+from app.services.panel_manager import PanelChanged, PanelManager
+from app.services.traffic_service import AdminSnapshot, AdminUsage, TrafficScale, TrafficService, format_bytes
+
+_SCOPE_TEXT = {
+    AdminScope.ALL: "دامنهٔ دسترسی: همهٔ ادمین‌های پنل",
+    AdminScope.VISIBLE: "دامنهٔ دسترسی محدود است. فقط ادمین‌های قابل مشاهده در فهرست آمده‌اند.",
+    AdminScope.CURRENT_ONLY: "مجوز فهرست ادمین‌ها در دسترس نیست. فقط حساب جاری قابل بررسی است.",
+}
+
+
+class AdminAction(CallbackData, prefix="ad"):
+    nonce: str
+    action: str
+    item: int = 0
+
+
+class AdminReportState(StatesGroup):
+    active = State()
+
+
+@dataclass
+class AdminFlow:
+    panel: Panel
+    screen: int
+    nonce: str = field(default_factory=lambda: secrets.token_hex(5))
+    snapshot: AdminSnapshot | None = None
+    selected: frozenset[int] = frozenset()
+    report: AdminUsage | None = None
+    source_page: int = 0
+    report_page: int = 0
+    scale: TrafficScale | None = None
+    view: str = "select"
+
+    def button(self, text: str, operation: str, item: int = 0) -> InlineKeyboardButton:
+        return InlineKeyboardButton(
+            text=text, callback_data=AdminAction(nonce=self.nonce, action=operation, item=item).pack(),
+        )
+
+    def back(self) -> list[InlineKeyboardButton]:
+        return [action("↩️ جزئیات پنل", "detail", self.panel.id), action("✖️ لغو", "home")]
+
+
+async def _show(
+    message: Message, state: FSMContext, flow: AdminFlow, text: str, *rows: list[InlineKeyboardButton],
+) -> None:
+    flow.screen = await render(message, text, menu(*rows, flow.back()), screen=flow.screen)
+    await state.set_state(AdminReportState.active)
+    await state.set_data({"admin_flow": flow})
+
+
+async def _panel_changed(message: Message, state: FSMContext, flow: AdminFlow) -> None:
+    await state.clear()
+    await render(
+        message, "پنل یا انتخاب‌های پیش‌فرض تغییر کرده‌اند. پنل را دوباره انتخاب کنید.",
+        menu([action("↩️ انتخاب پنل", "traffic")], flow.back()), screen=flow.screen,
+    )
+
+
+async def _show_selection(
+    message: Message, state: FSMContext, flow: AdminFlow, *, notice: str = "",
+) -> None:
+    assert flow.snapshot is not None
+    flow.view = "select"
+    directory = flow.snapshot.directory
+    flow.source_page = source_page_index(flow.source_page, len(directory.admins))
+    span = source_page_slice(flow.source_page)
+    rows = []
+    for index, admin in enumerate(directory.admins[span], start=span.start):
+        mark = "☑️" if admin.id in flow.selected else "⬜"
+        rows.append([flow.button(f"{mark} {source_label(admin.username)}", "toggle", index)])
+    navigation = page_buttons(flow.button, "source_page", flow.source_page, len(directory.admins))
+    if navigation:
+        rows.append(navigation)
+    if directory.admins:
+        rows.append([flow.button("انتخاب همه", "all"), flow.button("لغو انتخاب همه", "clear")])
+        rows.append([flow.button("✅ تأیید انتخاب", "report"), flow.button("انتخاب‌های پیش‌فرض", "defaults")])
+    if len(directory.admins) == 1:
+        rows.append([flow.button("📊 گزارش همین ادمین", "single")])
+    if flow.selected or flow.snapshot.defaults:
+        label = "💾 ذخیره پیش‌فرض" if flow.selected else "پاک‌کردن پیش‌فرض"
+        rows.append([flow.button(label, "save")])
+    rows.append([flow.button("🔄 به‌روزرسانی فهرست", "directory")])
+
+    lines = [f"👥 ادمین‌های {flow.panel.name}", _SCOPE_TEXT[directory.scope]]
+    if directory.admins:
+        lines.append(f"تعداد انتخاب‌شده: {len(flow.selected)}")
+    else:
+        lines.append("ادمین دارای شناسهٔ قابل مشاهده‌ای پیدا نشد.")
+    stale = flow.snapshot.defaults - flow.snapshot.available
+    if stale:
+        lines.append(f"{len(stale)} ادمین پیش‌فرض دیگر قابل مشاهده نیست و وارد انتخاب نشده است.")
+    if notice:
+        lines.append(notice)
+    await _show(message, state, flow, "\n\n".join(lines), *rows)
+
+
+async def _read_directory(message: Message, state: FSMContext, flow: AdminFlow, service: TrafficService) -> None:
+    first_read = flow.snapshot is None
+    flow.nonce = secrets.token_hex(5)
+    flow.screen = await render(message, "در حال دریافت فهرست ادمین‌های پاسارگارد…", screen=flow.screen)
+    try:
+        snapshot = await service.read_admins(flow.panel)
+    except PanelChanged:
+        await _panel_changed(message, state, flow)
+        return
+    except PanelError as exc:
+        flow.view = "directory_error"
+        await _show(message, state, flow, str(exc), [flow.button("🔄 تلاش دوباره", "directory")])
+        return
+    previous = snapshot.defaults if first_read else flow.selected
+    flow.selected = previous & snapshot.available
+    flow.snapshot = snapshot
+    flow.panel = snapshot.panel
+    notice = ""
+    if not first_read and previous - flow.selected:
+        notice = "بعضی ادمین‌های انتخاب‌شده دیگر قابل مشاهده نیستند و از انتخاب کنار گذاشته شدند."
+    await _show_selection(message, state, flow, notice=notice)
+
+
+async def _show_report(
+    message: Message, state: FSMContext, flow: AdminFlow, mode: TrafficUnitMode, timezone: ZoneInfo,
+) -> None:
+    assert flow.report is not None
+    flow.view = "report"
+    report = flow.report
+    entries = [(sample.admin.id, sample) for sample in report.samples]
+    entries.extend((admin_id, None) for admin_id in sorted(report.missing))
+    flow.report_page = source_page_index(flow.report_page, len(entries))
+    lines = [
+        f"📊 گزارش مصرف پاسارگارد\n🖥 سرور: {flow.panel.name}",
+        _SCOPE_TEXT[report.scope],
+        "منبع: شمارندهٔ مصرف جاری در فهرست مدیران یا حساب جاری پاسارگارد. آغاز دورهٔ هر شمارنده اعلام نمی‌شود.",
+    ]
+    total = report.total_bytes
+    if total is None:
+        lines.append("مجموع مصرف در دسترس نیست.")
+    else:
+        label = "مجموع مصرف ادمین‌های دارای آمار" if report.unavailable else "مجموع مصرف انتخاب‌شده"
+        lines.append(f"{label}: {format_bytes(total, mode, flow.scale)}")
+    if report.unavailable:
+        lines.append(f"⚠️ گزارش ناقص است. آمار {report.unavailable} ادمین در دسترس نیست.")
+    for admin_id, sample in entries[source_page_slice(flow.report_page)]:
+        if sample is None:
+            lines.append(f"شناسهٔ {admin_id}\nادمین در پاسخ فعلی قابل مشاهده نیست.")
+            continue
+        usage = format_bytes(sample.used_bytes, mode, flow.scale) if sample.used_bytes is not None else "در دسترس نیست"
+        lines.append(
+            f"👤 {source_label(sample.admin.username)}\n📦 مصرف جاری: {usage}\n"
+            f"زمان دریافت: {time_text(sample.retrieved_at, timezone)}"
+        )
+    rows = []
+    navigation = page_buttons(flow.button, "report_page", flow.report_page, len(entries))
+    if navigation:
+        rows.append(navigation)
+    rows.append(unit_buttons(flow.button, mode))
+    rows.append([flow.button("🔄 به‌روزرسانی گزارش", "refresh"), flow.button("↩️ بازگشت به انتخاب", "directory")])
+    await _show(message, state, flow, "\n\n".join(lines), *rows)
+
+
+async def _read_usage(
+    message: Message, state: FSMContext, flow: AdminFlow, service: TrafficService,
+    mode: TrafficUnitMode, timezone: ZoneInfo,
+) -> None:
+    flow.nonce = secrets.token_hex(5)
+    flow.report = None
+    flow.screen = await render(message, "در حال دریافت مصرف ادمین‌های انتخاب‌شده…", screen=flow.screen)
+    try:
+        flow.report = await service.read_admin_usage(flow.panel, flow.selected)
+    except PanelChanged:
+        await _panel_changed(message, state, flow)
+    except PanelError as exc:
+        flow.view = "report_error"
+        await _show(message, state, flow, str(exc), [flow.button("🔄 تلاش دوباره", "refresh")],
+                    [flow.button("↩️ بازگشت به انتخاب", "directory")])
+    else:
+        await _show_report(message, state, flow, mode, timezone)
+
+
+async def start_admin_report(message: Message, state: FSMContext, panel: Panel, manager: PanelManager) -> None:
+    await _read_directory(message, state, AdminFlow(panel, message.message_id), TrafficService(manager))
+
+
+def make_admin_traffic_router(*, mode: TrafficUnitMode, timezone: ZoneInfo) -> Router:
+    router = Router(name="admin-traffic")
+
+    @router.callback_query(AdminAction.filter())
+    async def admin_action(
+        callback: CallbackQuery, callback_data: AdminAction, state: FSMContext, panel_manager: PanelManager,
+    ) -> None:
+        flow = (await state.get_data()).get("admin_flow")
+        if not isinstance(flow, AdminFlow) or callback_data.nonce != flow.nonce:
+            await callback.answer("این گزارش دیگر فعال نیست.", show_alert=True)
+            return
+        message = await answer_callback(callback)
+        if message.message_id != flow.screen:
+            return
+
+        service = TrafficService(panel_manager)
+        command, item = callback_data.action, callback_data.item
+        if command == "directory":
+            await _read_directory(message, state, flow, service)
+            return
+        if flow.view in {"report", "report_error"} and command == "refresh":
+            await _read_usage(message, state, flow, service, mode, timezone)
+            return
+        if flow.view == "report":
+            if command == "report_page":
+                flow.report_page = item
+            elif command == "unit" and 0 <= item <= len(TrafficScale):
+                flow.scale = tuple(TrafficScale)[item - 1] if item else None
+            else:
+                return
+            await _show_report(message, state, flow, mode, timezone)
+            return
+
+        snapshot = flow.snapshot
+        if flow.view != "select" or snapshot is None:
+            return
+        admins = snapshot.directory.admins
+        if command == "toggle" and 0 <= item < len(admins):
+            flow.selected ^= frozenset({admins[item].id})
+        elif command == "source_page":
+            flow.source_page = item
+        elif command == "all":
+            flow.selected = snapshot.available
+        elif command == "clear":
+            flow.selected = frozenset()
+        elif command == "defaults":
+            flow.selected = snapshot.defaults & snapshot.available
+        elif command == "save":
+            try:
+                flow.snapshot = await service.save_admin_defaults(snapshot, flow.selected)
+            except PanelChanged:
+                await _panel_changed(message, state, flow)
+            except PanelError as exc:
+                await _show_selection(message, state, flow, notice=str(exc))
+            else:
+                flow.panel = flow.snapshot.panel
+                flow.nonce = secrets.token_hex(5)
+                await _show_selection(message, state, flow, notice="پیش‌فرض این پنل به‌روز شد.")
+            return
+        elif command in {"report", "single"}:
+            if command == "single" and len(admins) == 1:
+                flow.selected = frozenset({admins[0].id})
+            if not flow.selected:
+                await _show_selection(message, state, flow, notice="دست‌کم یک ادمین انتخاب کنید.")
+            else:
+                flow.report_page = 0
+                await _read_usage(message, state, flow, service, mode, timezone)
+            return
+        else:
+            return
+        await _show_selection(message, state, flow)
+
+    return router

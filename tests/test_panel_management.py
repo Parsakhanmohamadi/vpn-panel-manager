@@ -17,7 +17,10 @@ from app.database.migrate import upgrade_database
 from app.database.models import Tariff, TrafficSource
 from app.database.repositories.panels import PanelCredentials
 from app.database.session import make_engine
-from app.panels.base import AuthenticationFailed, OutboundTraffic, PanelHealth, PanelUnavailable, TrafficUnavailable, TwoFactorRequired
+from app.panels.base import (
+    AdminDirectory, AdminScope, AdminTraffic, AdminTrafficReport, AuthenticationFailed, OutboundTraffic,
+    PanelAdmin, PanelHealth, PanelUnavailable, TrafficUnavailable, TwoFactorRequired,
+)
 from app.services.panel_manager import Connection, PanelChanged, PanelInput, PanelManager
 from app.services.security import CredentialCipher, initialize_key_file
 from app.services.traffic_service import TrafficService
@@ -307,9 +310,7 @@ async def test_outbound_report_saves_defaults_and_refresh_keeps_a_partial_select
     await telegram.text("/start")
     await telegram.press("📊 حجم مصرفی")
     assert telegram.button(button_label)
-    assert not any(
-        "PasarGuard" in button.text for row in telegram.last.reply_markup.inline_keyboard for button in row
-    )
+    assert telegram.button("PasarGuard | پاسارگارد ۵.۶.۰")
     await telegram.press(button_label)
     assert telegram.button("⬜ direct")
     await telegram.press("⬜ proxy")
@@ -424,3 +425,159 @@ async def test_saving_defaults_rejects_stale_panel_revision_and_keeps_other_sour
         await service.save_outbound_defaults(original, frozenset())
     result = await manager.edit_snapshot(panel_id)
     assert result.sources == frozenset({("admin", "8"), ("outbound", "active")})
+
+
+def pasar_draft(name="Pasar"):
+    value = draft(name=name)
+    return replace(value, connection=replace(value.connection, panel_type="pasarguard", panel_version="5.6.0"))
+
+
+class MockAdminReports:
+    def __init__(self, monkeypatch, *, scope=AdminScope.ALL):
+        self.scope = scope
+        self.rows = {}
+        self.requests = []
+
+        async def admin_directory(_adapter):
+            return AdminDirectory(tuple(sample.admin for sample in self.rows.values()), self.scope)
+
+        async def usage(_adapter, ids):
+            self.requests.append(ids)
+            return AdminTrafficReport(
+                tuple(self.rows[admin_id] for admin_id in ids if admin_id in self.rows),
+                tuple(admin_id for admin_id in ids if admin_id not in self.rows),
+                self.scope,
+            )
+
+        monkeypatch.setattr(MockAdapter, "get_admins", admin_directory, raising=False)
+        monkeypatch.setattr(MockAdapter, "get_admin_traffic", usage, raising=False)
+
+    def set(self, admin_id, name, used, lifetime=None):
+        self.rows[admin_id] = AdminTraffic(
+            PanelAdmin(admin_id, name), used, lifetime, datetime(2026, 12, 10, 12, tzinfo=UTC),
+        )
+
+
+@pytest.mark.asyncio
+async def test_admin_select_all_across_pages_uses_ids_and_stores_defaults(telegram, manager, monkeypatch):
+    panel_id = await seed(manager, pasar_draft())
+    upstream = MockAdminReports(monkeypatch)
+    for index in range(1, 9):
+        upstream.set(index, f"admin-{index}", 1_000_000_000, 900_000_000_000)
+    await telegram.text("/start")
+    await telegram.press("📊 حجم مصرفی")
+    await telegram.press("Pasar | پاسارگارد ۵.۶.۰")
+    assert telegram.button("⬜ admin-1")
+    await telegram.press("بعدی ▶️")
+    await telegram.press("انتخاب همه")
+    assert "تعداد انتخاب‌شده: 8" in telegram.last.text
+    await telegram.press("لغو انتخاب همه")
+    assert "تعداد انتخاب‌شده: 0" in telegram.last.text
+    await telegram.press("انتخاب همه")
+    await telegram.press("💾 ذخیره پیش‌فرض")
+    async with manager.sessions() as session:
+        sources = list(await session.scalars(select(TrafficSource).where(TrafficSource.panel_id == panel_id)))
+        assert {(item.source_type, item.source_identifier, item.source_display_name) for item in sources} == {
+            ("admin", str(index), f"admin-{index}") for index in range(1, 9)
+        }
+    await telegram.press("✅ تأیید انتخاب")
+    assert upstream.requests == [tuple(range(1, 9))]
+    assert "مجموع مصرف انتخاب‌شده: 8.00 GB" in telegram.last.text
+    assert "900.00 GB" not in telegram.last.text
+    assert "👤 admin-1" in telegram.last.text and "admin-8" not in telegram.last.text
+    await telegram.press("بعدی ▶️")
+    assert "👤 admin-8" in telegram.last.text
+    assert "مجموع مصرف انتخاب‌شده: 8.00 GB" in telegram.last.text
+
+
+@pytest.mark.asyncio
+async def test_admin_refresh_keeps_ids_and_reports_removed_or_missing_metrics(telegram, manager, monkeypatch):
+    await seed(manager, pasar_draft())
+    upstream = MockAdminReports(monkeypatch)
+    upstream.set(1, "former-name", 1_000_000_000)
+    upstream.set(2, "gone", 2_000_000_000)
+    upstream.set(3, "missing-counter", None)
+    await telegram.text("/start")
+    await telegram.press("🖥 مدیریت پنل‌ها")
+    await telegram.press("📊 مصرف")
+    await telegram.press("انتخاب همه")
+    await telegram.press("✅ تأیید انتخاب")
+    assert "مجموع مصرف ادمین‌های دارای آمار: 3.00 GB" in telegram.last.text
+    assert "مصرف جاری: در دسترس نیست" in telegram.last.text
+    upstream.set(1, "new-name", 0)
+    del upstream.rows[2]
+    upstream.scope = AdminScope.VISIBLE
+    await telegram.press("🔄 به‌روزرسانی گزارش")
+    assert upstream.requests == [(1, 2, 3), (1, 2, 3)]
+    assert "دامنهٔ دسترسی محدود است" in telegram.last.text
+    assert "گزارش ناقص" in telegram.last.text
+    assert "👤 new-name" in telegram.last.text and "former-name" not in telegram.last.text
+    assert "شناسهٔ 2" in telegram.last.text
+    assert "مجموع مصرف ادمین‌های دارای آمار: 0.00 MB" in telegram.last.text
+    upstream.set(1, "new-name", None)
+    await telegram.press("🔄 به‌روزرسانی گزارش")
+    assert "مجموع مصرف در دسترس نیست" in telegram.last.text
+    assert "0.00" not in telegram.last.text
+
+
+@pytest.mark.asyncio
+async def test_admin_defaults_revalidation_and_direct_report_for_current_account(telegram, manager, monkeypatch):
+    panel_id = await seed(manager, pasar_draft())
+    async with manager.sessions.begin() as session:
+        session.add_all([
+            TrafficSource(panel_id=panel_id, source_type="admin", source_identifier="1", source_display_name="old name"),
+            TrafficSource(panel_id=panel_id, source_type="admin", source_identifier="2", source_display_name="removed"),
+        ])
+    upstream = MockAdminReports(monkeypatch, scope=AdminScope.CURRENT_ONLY)
+    upstream.set(1, "current-admin", 4_000_000_000)
+    await telegram.text("/start")
+    await telegram.press("📊 حجم مصرفی")
+    await telegram.press("Pasar | پاسارگارد ۵.۶.۰")
+    assert "فقط حساب جاری" in telegram.last.text
+    assert "1 ادمین پیش‌فرض دیگر قابل مشاهده نیست" in telegram.last.text
+    assert telegram.button("☑️ current-admin")
+    await telegram.press("📊 گزارش همین ادمین")
+    assert upstream.requests == [(1,)]
+    assert "4.00 GB" in telegram.last.text
+    await telegram.press("↩️ بازگشت به انتخاب")
+    await telegram.press("💾 ذخیره پیش‌فرض")
+    assert "پیش‌فرض این پنل به‌روز شد" in telegram.last.text
+    snapshot = await manager.edit_snapshot(panel_id)
+    assert snapshot.sources == frozenset({("admin", "1")})
+
+
+@pytest.mark.asyncio
+async def test_admin_defaults_cannot_save_a_removed_id_or_overwrite_a_newer_selection(manager, monkeypatch):
+    panel_id = await seed(manager, pasar_draft())
+    upstream = MockAdminReports(monkeypatch)
+    upstream.set(1, "first", 0)
+    upstream.set(2, "second", 0)
+    service = TrafficService(manager)
+    panel, _ = await manager.panel(panel_id)
+    original = await service.read_admins(panel)
+    await service.save_admin_defaults(original, frozenset({1}))
+    with pytest.raises(PanelChanged):
+        await service.save_admin_defaults(original, frozenset({2}))
+    panel, _ = await manager.panel(panel_id)
+    current = await service.read_admins(panel)
+    del upstream.rows[2]
+    with pytest.raises(TrafficUnavailable):
+        await service.save_admin_defaults(current, frozenset({2}))
+    assert (await manager.edit_snapshot(panel_id)).sources == frozenset({("admin", "1")})
+
+
+@pytest.mark.asyncio
+async def test_admin_can_select_only_some_of_the_visible_accounts(telegram, manager, monkeypatch):
+    await seed(manager, pasar_draft())
+    upstream = MockAdminReports(monkeypatch, scope=AdminScope.VISIBLE)
+    for index in range(1, 4):
+        upstream.set(index, f"account-{index}", index * 1_000_000_000)
+    await telegram.text("/start")
+    await telegram.press("📊 حجم مصرفی")
+    await telegram.press("Pasar | پاسارگارد ۵.۶.۰")
+    await telegram.press("⬜ account-1")
+    await telegram.press("⬜ account-3")
+    await telegram.press("✅ تأیید انتخاب")
+    assert upstream.requests == [(1, 3)]
+    assert "مجموع مصرف انتخاب‌شده: 4.00 GB" in telegram.last.text
+    assert "account-2" not in telegram.last.text
