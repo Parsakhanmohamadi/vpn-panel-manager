@@ -62,6 +62,7 @@ class ServerStats:
     memory_total_bytes: int
     uptime_seconds: int
     xray_state: str
+    panel_version: str | None = None
 
 
 @dataclass(frozen=True)

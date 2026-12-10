@@ -1,6 +1,6 @@
 # سازگاری API پنل‌ها
 
-قراردادها با مرور ایستای Backend و Frontend در commitهای زیر بررسی شده‌اند. وضعیت تست Mock برای ثنایی v2.9.4 «پاس شده» و برای دو نسخهٔ دیگر «اجرا نشده» است. وضعیت Integration Test برای هر سه نسخه «اجرا نشده» است. هیچ درخواست عملیاتی به پنل ارسال نشده است. مسیرهای جدول‌ها نسبت به Web Base Path هستند و پیشوند سفارشی پنل باید حفظ شود.
+قراردادها با مرور ایستای Backend و Frontend در commitهای زیر بررسی شده‌اند. وضعیت تست Mock برای ثنایی v2.9.4 و v3.4.2 «پاس شده» و برای پاسارگارد «اجرا نشده» است. وضعیت Integration Test برای هر سه نسخه «اجرا نشده» است. هیچ درخواست عملیاتی به پنل ارسال نشده است. مسیرهای جدول‌ها نسبت به Web Base Path هستند و پیشوند سفارشی پنل باید حفظ شود.
 
 | پنل | نسخه | Commit بررسی‌شده |
 | --- | --- | --- |
@@ -34,6 +34,7 @@
 | عملیات | مسیر | قرارداد مشاهده‌شده |
 | --- | --- | --- |
 | تهیهٔ توکن CSRF | `GET /csrf-token` | نشست اولیه و پاسخ JSON با `success: true` و رشتهٔ توکن در `obj`. |
+| تشخیص 2FA | `POST /getTwoFactorEnable` | کوکی همان نشست و سرآیند `X-CSRF-Token`. پاسخ موفق، مقدار بولی را در `obj` می‌فرستد. |
 | ورود با نام کاربری و رمز | `POST /login` | همان فیلدهای فرم یا JSON نسخهٔ ۲، با کوکی همان نشست و سرآیند `X-CSRF-Token`. برای نشست منقضی، جریان ورود دوباره اجرا شود. |
 | سنجش اتصال | `GET /panel/api/server/status` | مسیر احراز‌شده، با بررسی پاسخ JSON پنل. |
 | آمار Outbound | `GET /panel/api/xray/getOutboundsTraffic` | مسیر مستند در OpenAPI و مصرف‌شده در داشبورد. کوکی یا `Authorization: Bearer …` با توکن API معتبر. پاسخ با `success: true` و ردیف‌های `id`، `tag`، `up`، `down`، `total` در `obj`. |
@@ -41,6 +42,13 @@
 توکن API از تنظیمات امنیت پنل تهیه می‌شود و طبق OpenAPI دسترسی کامل مدیریتی دارد. مسیر stats می‌تواند با نشست معمولی نیز کار کند. میان‌افزار API برای درخواست AJAX فاقد احراز هویت `401` و در حالت دیگر `404` برمی‌گرداند. Backend برای گواهی هویت کلاینتِ تأیید‌شده نیز مسیر احراز هویت دارد. مستندات پروژه پشتیبانی از CA سفارشی برای اعتبارسنجی گواهی سرور را جدا از mTLS دنبال می‌کنند. [OpenAPI](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/frontend/public/openapi.json) · [ورود و CSRF](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/internal/web/controller/index.go) · [احراز هویت API](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/internal/web/controller/api.go) · [داشبورد](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/frontend/src/hooks/useXraySetting.ts)
 
 Job داخلی `QueryStats` را با `Reset_: false` فراخوانی می‌کند و اختلاف با نمونهٔ قبلی را ذخیره می‌کند. اولین مشاهده و کاهش مقدار فقط خط مبنا را تعیین می‌کنند. Restart هسته، خط مبنای حافظه را پاک می‌کند و در حالت عادی روی همان دیتابیس مقادیر ثبت‌شده باقی می‌مانند. مقدار ثبت‌نشدهٔ پیش از Restart و اولین نمونهٔ هستهٔ جدید ممکن است در آمار تجمعی ثبت نشود. [نمونه‌برداری Xray](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/internal/xray/api.go) · [راه‌اندازی مجدد هسته](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/internal/web/service/xray.go) · [ذخیرهٔ آمار](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/internal/web/service/outbound/outbound.go)
+
+### رفتار Adapter در مرحلهٔ ۵
+
+- در ورود با رمز، Adapter ابتدا کوکی موقت و توکن CSRF می‌گیرد و هر دو را برای تشخیص 2FA و ورود استفاده می‌کند. پس از `401` مسیرهای محافظت‌شده، کوکی و CSRF تازه می‌گیرد و خواندن را حداکثر یک بار تکرار می‌کند. اگر 2FA لازم باشد، کد تازه باید صریحاً ارائه شود.
+- در حالت Bearer، تنها مسیرهای خواندنی API فراخوانی می‌شوند. کوکی‌های احتمالی پاسخ، برای احراز هویت درخواست بعدی استفاده نمی‌شوند. رد توکن باعث تغییر روش ورود به رمز نمی‌شود. mTLS در پیاده‌سازی فعلی Adapter فعال نشده است.
+- Adapter در پاسخ وضعیت، `panelVersion` را با `3.4.2` تطبیق می‌دهد. اگر نسخهٔ اعلام‌شده غایب یا ناسازگار باشد، نتیجهٔ بررسی اتصال نامشخص است. مقدار `xray.version` نسخهٔ هسته است و در تشخیص نسخهٔ پنل دخالت ندارد. [مدل و پرکردن وضعیت سرور](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/internal/web/service/server.go) · [نسخهٔ رسمی](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/internal/config/version)
+- حافظهٔ نشست، اعتبارسنجی TLS، محدودیت مقصد و تبدیل آمار به بایت بین دو Adapter مشترک‌اند. مسیرهای آماری و جریان ورود هر نسخه جدا هستند. هر دو شیوهٔ ورود و انقضای نشست نسخهٔ ۳ با Mock بررسی شده‌اند.
 
 ### معنای آمار در هر دو نسخه
 

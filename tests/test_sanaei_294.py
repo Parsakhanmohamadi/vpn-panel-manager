@@ -254,5 +254,5 @@ async def test_factory_chooses_only_the_verified_version():
         assert isinstance(panel, Sanaei294Adapter)
     with pytest.raises(UnsupportedCapability):
         create_panel_adapter(
-            "sanaei", "v3.4.2", "https://panel.example/", SecretStr("user"), SecretStr("secret")
+            "sanaei", "v3.4.1", "https://panel.example/", SecretStr("user"), SecretStr("secret")
         )
