@@ -22,6 +22,7 @@ from app.panels.base import (
     PanelAdmin, PanelHealth, PanelUnavailable, TrafficUnavailable, TwoFactorRequired,
 )
 from app.services.panel_manager import Connection, PanelChanged, PanelInput, PanelManager
+from app.services.multi_panel_traffic import MultiPanelTrafficService, TrafficSelection
 from app.services.security import CredentialCipher, initialize_key_file
 from app.services.traffic_service import TrafficService
 
@@ -309,6 +310,7 @@ async def test_outbound_report_saves_defaults_and_refresh_keeps_a_partial_select
     monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
     await telegram.text("/start")
     await telegram.press("📊 حجم مصرفی")
+    await telegram.press("دریافت مصرف یک پنل")
     assert telegram.button(button_label)
     assert telegram.button("PasarGuard | پاسارگارد ۵.۶.۰")
     await telegram.press(button_label)
@@ -327,6 +329,7 @@ async def test_outbound_report_saves_defaults_and_refresh_keeps_a_partial_select
     assert "مجموع مصرف انتخاب‌شده: 1,000.00 MB" in telegram.last.text
     await telegram.press("✖️ لغو")
     await telegram.press("📊 حجم مصرفی")
+    await telegram.press("دریافت مصرف یک پنل")
     await telegram.press(button_label)
     assert telegram.button("☑️ proxy") and telegram.button("☑️ idle")
     await telegram.press("📊 مشاهده گزارش")
@@ -466,6 +469,7 @@ async def test_admin_select_all_across_pages_uses_ids_and_stores_defaults(telegr
         upstream.set(index, f"admin-{index}", 1_000_000_000, 900_000_000_000)
     await telegram.text("/start")
     await telegram.press("📊 حجم مصرفی")
+    await telegram.press("دریافت مصرف یک پنل")
     await telegram.press("Pasar | پاسارگارد ۵.۶.۰")
     assert telegram.button("⬜ admin-1")
     await telegram.press("بعدی ▶️")
@@ -532,6 +536,7 @@ async def test_admin_defaults_revalidation_and_direct_report_for_current_account
     upstream.set(1, "current-admin", 4_000_000_000)
     await telegram.text("/start")
     await telegram.press("📊 حجم مصرفی")
+    await telegram.press("دریافت مصرف یک پنل")
     await telegram.press("Pasar | پاسارگارد ۵.۶.۰")
     assert "فقط حساب جاری" in telegram.last.text
     assert "1 ادمین پیش‌فرض دیگر قابل مشاهده نیست" in telegram.last.text
@@ -574,6 +579,7 @@ async def test_admin_can_select_only_some_of_the_visible_accounts(telegram, mana
         upstream.set(index, f"account-{index}", index * 1_000_000_000)
     await telegram.text("/start")
     await telegram.press("📊 حجم مصرفی")
+    await telegram.press("دریافت مصرف یک پنل")
     await telegram.press("Pasar | پاسارگارد ۵.۶.۰")
     await telegram.press("⬜ account-1")
     await telegram.press("⬜ account-3")
@@ -581,3 +587,195 @@ async def test_admin_can_select_only_some_of_the_visible_accounts(telegram, mana
     assert upstream.requests == [(1, 3)]
     assert "مجموع مصرف انتخاب‌شده: 4.00 GB" in telegram.last.text
     assert "account-2" not in telegram.last.text
+
+
+async def add_default(manager, panel_id, source_type, identifier):
+    async with manager.sessions.begin() as session:
+        session.add(TrafficSource(
+            panel_id=panel_id, source_type=source_type, source_identifier=identifier,
+            source_display_name=identifier,
+        ))
+
+
+@pytest.mark.asyncio
+async def test_mixed_report_keeps_independent_choices_and_retries_only_the_failed_panel(telegram, manager, monkeypatch):
+    await seed(manager, draft(name="Sanaei"))
+    pasar_id = await seed(manager, pasar_draft())
+    await add_default(manager, pasar_id, "admin", "2")
+    upstream = MockAdminReports(monkeypatch)
+    upstream.set(1, "unselected-admin", 40_000_000_000)
+    upstream.set(2, "chosen-admin", 2_000_000_000, 900_000_000_000)
+    calls = {"sanaei": 0, "pasar": 0}
+    original_usage = MockAdapter.get_admin_traffic
+
+    async def get_outbound_traffic(_adapter):
+        calls["sanaei"] += 1
+        return (sample("proxy", 750_000_000, 250_000_000), sample("direct", 120_000_000_000, 0))
+
+    async def get_admin_usage(adapter, ids):
+        calls["pasar"] += 1
+        if calls["pasar"] == 1:
+            raise PanelUnavailable("پنل موقتاً در دسترس نیست.")
+        return await original_usage(adapter, ids)
+
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
+    monkeypatch.setattr(MockAdapter, "get_admin_traffic", get_admin_usage)
+    await telegram.text("/start")
+    await telegram.press("📊 حجم مصرفی")
+    await telegram.press("دریافت مصرف چند پنل")
+    await telegram.press("⬜ Sanaei | ثنایی ۲.۹.۴")
+    await telegram.press("⬜ Pasar | پاسارگارد ۵.۶.۰")
+    await telegram.press("✅ تأیید و ادامه")
+    await telegram.press("انتخاب خروجی‌ها")
+    await telegram.press("⬜ proxy")
+    await telegram.press("✅ تأیید منابع این پنل")
+    await telegram.press("استفاده از پیش‌فرض این پنل")
+    await telegram.press("✅ دریافت گزارش")
+
+    assert "گزارش ناقص" in telegram.last.text
+    assert "مجموع مصرف پنل‌های دارای اطلاعات معتبر: 1.00 GB" in telegram.last.text
+    assert "🔴 ناموفق: 1" in telegram.last.text
+    assert calls == {"sanaei": 2, "pasar": 1}
+
+    await telegram.press("تلاش دوباره برای موارد ناموفق یا ناقص")
+    assert calls == {"sanaei": 2, "pasar": 2}
+    assert upstream.requests == [(2,)]
+    assert "مجموع مصرف: 3.00 GB" in telegram.last.text
+    assert "🟢 کامل: 2" in telegram.last.text
+    await telegram.press("📋 Pasar")
+    assert "👤 chosen-admin" in telegram.last.text
+    assert "unselected-admin" not in telegram.last.text and "900.00 GB" not in telegram.last.text
+    await telegram.press("↩️ گزارش مجموع")
+    await telegram.press("🔄 به‌روزرسانی گزارش")
+    assert calls == {"sanaei": 3, "pasar": 3}
+    assert upstream.requests == [(2,), (2,)]
+    assert "مجموع مصرف: 3.00 GB" in telegram.last.text
+
+
+@pytest.mark.asyncio
+async def test_all_panels_report_uses_fresh_code_only_for_the_challenged_panel(telegram, manager, monkeypatch):
+    value = draft(name="Protected", url="https://two-factor.example/")
+    panel_id = await manager.save(value, await manager.check(value.connection, code=SecretStr("123456")))
+    other_id = await seed(manager, draft(name="Ordinary"))
+    for item in (panel_id, other_id):
+        await add_default(manager, item, "outbound", "proxy")
+    original_auth = MockAdapter.authenticate
+    reads = []
+
+    async def authenticate(self, *, two_factor_code=None):
+        await original_auth(self, two_factor_code=two_factor_code)
+        self.authenticated = True
+
+    async def get_outbound_traffic(self):
+        if not getattr(self, "authenticated", False):
+            await self.authenticate()
+        reads.append(self.base_url)
+        return (sample("proxy", 1_000_000_000, 0),)
+
+    monkeypatch.setattr(MockAdapter, "authenticate", authenticate)
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
+    await telegram.text("/start")
+    await telegram.press("📊 حجم مصرفی")
+    await telegram.press("دریافت مصرف تمام پنل‌ها")
+    assert "تعداد انتخاب‌شده: 2" in telegram.last.text
+    await telegram.press("✅ تأیید و ادامه")
+    await telegram.press("استفاده از پیش‌فرض همهٔ پنل‌ها")
+    await telegram.press("✅ دریافت گزارش")
+    assert reads == ["https://panel.example/custom/"]
+    assert "گزارش ناقص" in telegram.last.text
+    await telegram.press("🔐 ورود کد")
+    await telegram.text("۱۲۳۴۵۶")
+    assert reads == ["https://panel.example/custom/", "https://two-factor.example/"]
+    assert "مجموع مصرف: 2.00 GB" in telegram.last.text
+    assert sum(isinstance(method, DeleteMessage) for method in telegram.events) == 1
+
+
+@pytest.mark.asyncio
+async def test_batch_is_bounded_and_deduplicates_panels_without_fabricating_results(manager, monkeypatch):
+    manager.check_slots = asyncio.Semaphore(2)
+    panels = [
+        (await manager.panel(await seed(manager, draft(name=f"Panel {index}", url=f"https://p{index}.example/"))))[0]
+        for index in range(5)
+    ]
+    await add_default(manager, panels[0].id, "outbound", "proxy")
+    # Use explicit choices for four panels so one with no defaults fails locally without a network read.
+    active = peak = 0
+    called = []
+
+    async def get_outbound_traffic(self):
+        nonlocal active, peak
+        called.append(self.base_url)
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.01)
+            return (sample("proxy", 2**53 + 1, 0), sample("idle", 0, 0))
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
+    service = MultiPanelTrafficService(TrafficService(manager))
+    selections = [
+        TrafficSelection(panels[0]),
+        TrafficSelection(panels[1], frozenset({"proxy", "gone"})),
+        TrafficSelection(panels[2], frozenset({"idle"})),
+        TrafficSelection(panels[3], frozenset({"gone"})),
+        TrafficSelection(panels[4]),
+        TrafficSelection(panels[0], frozenset({"idle"})),
+    ]
+    report = await service.collect(selections)
+    assert peak == 2
+    assert len(called) == 4 and len(set(called)) == 4
+    assert len(report.results) == 5
+    assert report.total_bytes == 2 * (2**53 + 1)
+    assert [item.total_bytes for item in report.results] == [2**53 + 1, 2**53 + 1, 0, None, None]
+    assert [item.complete for item in report.results] == [True, False, True, False, False]
+    assert "پیش‌فرضی" in report.results[4].error
+    assert [item.panel.id for item in report.retryable] == [panels[index].id for index in (1, 3, 4)]
+
+
+@pytest.mark.asyncio
+async def test_batch_handles_deleted_panel_without_erasing_other_results(manager, monkeypatch):
+    first = (await manager.panel(await seed(manager, draft(name="One"))))[0]
+    deleted = (await manager.panel(await seed(manager, draft(name="Two"))))[0]
+    await manager.delete(deleted)
+
+    async def get_outbound_traffic(self):
+        return (sample("proxy", 1, 0),)
+
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", get_outbound_traffic, raising=False)
+    service = MultiPanelTrafficService(TrafficService(manager))
+    report = await service.collect([TrafficSelection(panel, frozenset({"proxy"})) for panel in (first, deleted)])
+    assert report.total_bytes == 1
+    assert report.results[0].complete and report.results[1].total_bytes is None
+    assert "تغییر کرده" in report.results[1].error
+
+
+@pytest.mark.asyncio
+async def test_custom_admin_choices_are_independent_and_survive_return_to_panel_selection(telegram, manager, monkeypatch):
+    await seed(manager, pasar_draft("First"))
+    await seed(manager, pasar_draft("Second"))
+    upstream = MockAdminReports(monkeypatch)
+    upstream.set(1, "alpha", 1_000_000_000)
+    upstream.set(2, "beta", 3_000_000_000)
+    await telegram.text("/start")
+    await telegram.press("📊 حجم مصرفی")
+    await telegram.press("دریافت مصرف چند پنل")
+    await telegram.press("انتخاب همه")
+    await telegram.press("✅ تأیید و ادامه")
+    await telegram.press("انتخاب ادمین‌ها")
+    await telegram.press("⬜ alpha")
+    await telegram.press("✅ تأیید منابع این پنل")
+    await telegram.press("انتخاب ادمین‌ها")
+    await telegram.press("⬜ beta")
+    await telegram.press("✅ تأیید منابع این پنل")
+    await telegram.press("✅ دریافت گزارش")
+    assert set(upstream.requests) == {(1,), (2,)}
+    assert "مجموع مصرف: 4.00 GB" in telegram.last.text
+    await telegram.press("↩️ بازگشت به انتخاب پنل‌ها")
+    await telegram.press("✅ تأیید و ادامه")
+    await telegram.press("ادامه با انتخاب فعلی")
+    await telegram.press("ادامه با انتخاب فعلی")
+    await telegram.press("✅ دریافت گزارش")
+    assert upstream.requests.count((1,)) == upstream.requests.count((2,)) == 2
+    assert "مجموع مصرف: 4.00 GB" in telegram.last.text

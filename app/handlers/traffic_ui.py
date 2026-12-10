@@ -6,11 +6,18 @@ from app.config import TrafficUnitMode
 from app.handlers.panel_form import panel_label
 from app.handlers.panel_ui import render
 from app.keyboards.panels import action, menu
+from app.panels.base import AdminScope
 from app.services.panel_manager import PanelManager
 from app.services.traffic_service import TrafficScale, unit_label
 
 _SOURCE_PAGE_SIZE = 6
 _PANEL_PAGE_SIZE = 8
+
+ADMIN_SCOPE_TEXT = {
+    AdminScope.ALL: "دامنهٔ دسترسی: همهٔ ادمین‌های پنل",
+    AdminScope.VISIBLE: "دامنهٔ دسترسی محدود است. فقط ادمین‌های قابل مشاهده در فهرست آمده‌اند.",
+    AdminScope.CURRENT_ONLY: "مجوز فهرست ادمین‌ها در دسترس نیست. فقط حساب جاری قابل بررسی است.",
+}
 
 TrafficButton = Callable[[str, str, int], InlineKeyboardButton]
 
@@ -60,3 +67,15 @@ async def show_traffic_panels(message: Message, manager: PanelManager, page: int
     rows.append([action("↩️ منوی اصلی", "home")])
     text = "📊 یک پنل را برای گزارش مصرف انتخاب کنید." if panels else "پنلی ثبت نشده است."
     await render(message, text, menu(*rows), screen=message.message_id)
+
+async def show_traffic_modes(message: Message) -> None:
+    await render(
+        message, "📊 حجم مصرفی",
+        menu(
+            [action("دریافت مصرف یک پنل", "traffic_page")],
+            [action("دریافت مصرف چند پنل", "traffic_multi")],
+            [action("دریافت مصرف تمام پنل‌ها", "traffic_all")],
+            [action("↩️ منوی اصلی", "home")],
+        ),
+        screen=message.message_id,
+    )

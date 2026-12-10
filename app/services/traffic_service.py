@@ -133,6 +133,12 @@ class TrafficService:
             defaults = await repo.enabled_sources(panel.id, source_type) if source_type else frozenset()
         return current, Connection(current.panel_type, current.panel_version, current.base_url, credentials), defaults
 
+    async def default_sources(self, panel: Panel, source_type: str) -> frozenset[str]:
+        async with self.panels.sessions() as session:
+            repo = PanelRepository(session, self.panels.cipher)
+            _require_same_panel(panel, await repo.get(panel.id))
+            return await repo.enabled_sources(panel.id, source_type)
+
     async def read_outbounds(self, panel: Panel, *, code: SecretStr | None = None) -> OutboundSnapshot:
         current, connection, defaults = await self._load_panel(panel, "sanaei", source_type="outbound")
         try:

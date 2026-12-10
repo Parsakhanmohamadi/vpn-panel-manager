@@ -10,10 +10,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import TrafficUnitMode
 from app.handlers.admin_traffic import make_admin_traffic_router, start_admin_report
+from app.handlers.multi_panel_traffic import make_multi_panel_router, start_multi_panel_report
 from app.handlers.outbound_traffic import make_outbound_router, start_outbound_report
 from app.handlers.panel_form import PanelForm, make_form_router, panel_label, show_step, start_manual_code
 from app.handlers.panel_ui import answer_callback, render, time_text
-from app.handlers.traffic_ui import show_traffic_panels
+from app.handlers.traffic_ui import show_traffic_modes, show_traffic_panels
 from app.keyboards.panels import PanelAction, action, main_menu, menu
 from app.panels.base import PanelHealth
 from app.services.panel_manager import STATUS_TEXT, PanelChanged, PanelManager
@@ -151,15 +152,18 @@ def make_panel_router(*, timezone: ZoneInfo, traffic_unit_mode: TrafficUnitMode 
                 lines.extend(f"{STATUS_TEXT[status]}: {counts[status]}" for status in PanelHealth)
                 await render(message, "📈 آمار کلی\n\n" + "\n".join(lines),
                              menu([action("↩️ منوی اصلی", "home")]), screen=message.message_id)
-            case "traffic" | "traffic_page":
-                if operation == "traffic" and item:
-                    panel, _ = await panel_manager.panel(item)
-                    if panel.panel_type == "pasarguard":
-                        await start_admin_report(message, state, panel, panel_manager)
-                    else:
-                        await start_outbound_report(message, state, panel, panel_manager, traffic_unit_mode, timezone)
+            case "traffic" if item:
+                panel, _ = await panel_manager.panel(item)
+                if panel.panel_type == "pasarguard":
+                    await start_admin_report(message, state, panel, panel_manager)
                 else:
-                    await show_traffic_panels(message, panel_manager, item)
+                    await start_outbound_report(message, state, panel, panel_manager, traffic_unit_mode, timezone)
+            case "traffic":
+                await show_traffic_modes(message)
+            case "traffic_page":
+                await show_traffic_panels(message, panel_manager, item)
+            case "traffic_multi" | "traffic_all":
+                await start_multi_panel_report(message, state, panel_manager, all_panels=operation == "traffic_all")
             case "cost" | "settings":
                 text = {
                     "cost": "محاسبهٔ هزینه در مرحلهٔ تعرفه‌ها اضافه می‌شود.",
@@ -185,4 +189,5 @@ def make_panel_router(*, timezone: ZoneInfo, traffic_unit_mode: TrafficUnitMode 
     router.include_router(make_form_router())
     router.include_router(make_outbound_router(mode=traffic_unit_mode, timezone=timezone))
     router.include_router(make_admin_traffic_router(mode=traffic_unit_mode, timezone=timezone))
+    router.include_router(make_multi_panel_router(mode=traffic_unit_mode, timezone=timezone))
     return router

@@ -96,6 +96,10 @@ class PanelManager:
             page = max(0, min(page, (total - 1) // size))
             return await repo.list(offset=page * size, limit=size), total, page
 
+    async def list_panels(self) -> list[Panel]:
+        async with self.sessions() as session:
+            return await PanelRepository(session, self.cipher).list()
+
     async def panel(self, panel_id: int) -> tuple[Panel, tuple[int, int, int]]:
         async with self.sessions() as session:
             repo = PanelRepository(session, self.cipher)
@@ -221,8 +225,7 @@ class PanelManager:
         return result
 
     async def refresh_all(self) -> Counter[PanelHealth]:
-        async with self.sessions() as session:
-            panels = await PanelRepository(session, self.cipher).list()
+        panels = await self.list_panels()
 
         async def refresh(panel: Panel) -> PanelHealth:
             try:
@@ -233,6 +236,4 @@ class PanelManager:
         return Counter(await asyncio.gather(*(refresh(panel) for panel in panels)))
 
     async def status_counts(self) -> Counter[PanelHealth]:
-        async with self.sessions() as session:
-            panels = await PanelRepository(session, self.cipher).list()
-        return Counter(PanelHealth(panel.status) for panel in panels)
+        return Counter(PanelHealth(panel.status) for panel in await self.list_panels())

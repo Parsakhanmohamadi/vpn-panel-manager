@@ -11,17 +11,12 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from app.config import TrafficUnitMode
 from app.database.models import Panel
 from app.handlers.panel_ui import answer_callback, render, time_text
-from app.handlers.traffic_ui import page_buttons, source_label, source_page_index, source_page_slice, unit_buttons
+from app.handlers.traffic_ui import ADMIN_SCOPE_TEXT, page_buttons, source_label, source_page_index, source_page_slice, unit_buttons
 from app.keyboards.panels import action, menu
-from app.panels.base import AdminScope, PanelError
+from app.panels.base import PanelError
 from app.services.panel_manager import PanelChanged, PanelManager
 from app.services.traffic_service import AdminSnapshot, AdminUsage, TrafficScale, TrafficService, format_bytes
 
-_SCOPE_TEXT = {
-    AdminScope.ALL: "دامنهٔ دسترسی: همهٔ ادمین‌های پنل",
-    AdminScope.VISIBLE: "دامنهٔ دسترسی محدود است. فقط ادمین‌های قابل مشاهده در فهرست آمده‌اند.",
-    AdminScope.CURRENT_ONLY: "مجوز فهرست ادمین‌ها در دسترس نیست. فقط حساب جاری قابل بررسی است.",
-}
 
 
 class AdminAction(CallbackData, prefix="ad"):
@@ -97,7 +92,7 @@ async def _show_selection(
         rows.append([flow.button(label, "save")])
     rows.append([flow.button("🔄 به‌روزرسانی فهرست", "directory")])
 
-    lines = [f"👥 ادمین‌های {flow.panel.name}", _SCOPE_TEXT[directory.scope]]
+    lines = [f"👥 ادمین‌های {flow.panel.name}", ADMIN_SCOPE_TEXT[directory.scope]]
     if directory.admins:
         lines.append(f"تعداد انتخاب‌شده: {len(flow.selected)}")
     else:
@@ -144,7 +139,7 @@ async def _show_report(
     flow.report_page = source_page_index(flow.report_page, len(entries))
     lines = [
         f"📊 گزارش مصرف پاسارگارد\n🖥 سرور: {flow.panel.name}",
-        _SCOPE_TEXT[report.scope],
+        ADMIN_SCOPE_TEXT[report.scope],
         "منبع: شمارندهٔ مصرف جاری در فهرست مدیران یا حساب جاری پاسارگارد. آغاز دورهٔ هر شمارنده اعلام نمی‌شود.",
     ]
     total = report.total_bytes
