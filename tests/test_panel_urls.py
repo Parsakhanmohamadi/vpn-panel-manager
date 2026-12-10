@@ -24,6 +24,8 @@ def test_preserves_panel_origin_and_custom_base_path(value):
         "https://example.test/base/?token=example-secret",
         "https://example.test/base/#example-secret",
         "https://example.test:invalid/base/",
+        "https://example.test:0/base/",
+        "https://example.test:65536/base/",
     ],
 )
 def test_rejects_malformed_or_credential_bearing_panel_urls(value):
