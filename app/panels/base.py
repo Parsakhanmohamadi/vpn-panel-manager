@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -53,6 +54,14 @@ class PanelHealth(StrEnum):
 class PanelCapability(StrEnum):
     SERVER_STATS = "server_stats"
     OUTBOUND_TRAFFIC = "outbound_traffic"
+    ADMINS = "admins"
+    ADMIN_TRAFFIC = "admin_traffic"
+
+
+class AdminScope(StrEnum):
+    ALL = "all"
+    VISIBLE = "visible"
+    CURRENT_ONLY = "current_only"
 
 
 @dataclass(frozen=True)
@@ -72,6 +81,33 @@ class OutboundTraffic:
     download_bytes: int
     total_bytes: int
     retrieved_at: datetime
+
+
+@dataclass(frozen=True)
+class PanelAdmin:
+    id: int
+    username: str
+
+
+@dataclass(frozen=True)
+class AdminDirectory:
+    admins: tuple[PanelAdmin, ...]
+    scope: AdminScope
+
+
+@dataclass(frozen=True)
+class AdminTraffic:
+    admin: PanelAdmin
+    used_bytes: int | None
+    lifetime_used_bytes: int | None
+    retrieved_at: datetime
+
+
+@dataclass(frozen=True)
+class AdminTrafficReport:
+    samples: tuple[AdminTraffic, ...]
+    missing_admin_ids: tuple[int, ...]
+    scope: AdminScope
 
 
 class BasePanelAdapter(ABC):
@@ -97,8 +133,11 @@ class BasePanelAdapter(ABC):
     async def get_users(self) -> tuple[object, ...]:
         raise UnsupportedCapability("فهرست کاربران در دسترس نیست.")
 
-    async def get_admins(self) -> tuple[object, ...]:
+    async def get_admins(self) -> AdminDirectory:
         raise UnsupportedCapability("فهرست مدیران پنل در دسترس نیست.")
+
+    async def get_admin_traffic(self, admin_ids: Sequence[int]) -> AdminTrafficReport:
+        raise UnsupportedCapability("آمار مصرف مدیران پنل در دسترس نیست.")
 
     @abstractmethod
     async def close(self) -> None:

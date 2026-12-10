@@ -4,6 +4,7 @@ from pathlib import Path
 from pydantic import SecretStr
 
 from app.panels.base import BasePanelAdapter, UnsupportedCapability
+from app.panels.pasarguard import PasarGuardAdapter
 from app.panels.sanaei_294 import Sanaei294Adapter
 from app.panels.sanaei_342 import Sanaei342Adapter
 
@@ -37,6 +38,19 @@ def create_panel_adapter(
         if username is None or password is None:
             raise ValueError("نام کاربری و رمز پنل لازم است.")
         return Sanaei294Adapter(
+            base_url,
+            username,
+            password,
+            timeout=timeout,
+            allowed_private_networks=allowed_private_networks,
+            ca_file=ca_file,
+        )
+    if panel_type == "pasarguard" and version == "5.6.0":
+        if api_token is not None:
+            raise UnsupportedCapability("ورود پاسارگارد در این Adapter با نام کاربری و رمز انجام می‌شود.")
+        if username is None or password is None:
+            raise ValueError("نام کاربری و رمز پنل لازم است.")
+        return PasarGuardAdapter(
             base_url,
             username,
             password,

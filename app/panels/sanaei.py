@@ -2,7 +2,6 @@ import asyncio
 from abc import abstractmethod
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from math import isfinite
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,8 +22,7 @@ from app.panels.base import (
     TwoFactorRequired,
     UnsafePanelAddress,
 )
-from app.panels.transport import PanelTransport
-from app.panels.urls import validate_panel_base_url
+from app.panels.http import PanelHTTPClient
 
 _STATUS = "panel/api/server/status"
 _COOKIE_NAME = "3x-ui"
@@ -80,30 +78,21 @@ class SanaeiAdapter(BasePanelAdapter):
         ca_file: Path | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        if not isfinite(timeout) or timeout <= 0:
-            raise ValueError("Request timeout must be finite and positive")
-        self.base_url = httpx.URL(validate_panel_base_url(base_url))
-        raw_path = self.base_url.raw_path
-        self._base_path = raw_path if raw_path.endswith(b"/") else raw_path + b"/"
         self._username = username
         self._password = password
         self._lock = asyncio.Lock()
         self._authenticated = False
         self._status_route_verified = False
         self._password_rejected = False
-        self._client = httpx.AsyncClient(
+        self._client = PanelHTTPClient(
+            base_url,
             timeout=timeout,
-            follow_redirects=False,
-            trust_env=False,
-            headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
-            transport=PanelTransport(
-                origin=self.base_url,
-                timeout=timeout,
-                allowed_private_networks=allowed_private_networks,
-                ca_file=ca_file,
-                transport=transport,
-            ),
+            allowed_private_networks=allowed_private_networks,
+            ca_file=ca_file,
+            transport=transport,
         )
+        self.base_url = self._client.panel_url
+        self._client.headers["X-Requested-With"] = "XMLHttpRequest"
 
     async def _read_json(
         self,
@@ -114,15 +103,7 @@ class SanaeiAdapter(BasePanelAdapter):
         headers: dict[str, str] | None = None,
         protected: bool = False,
     ) -> dict[str, Any]:
-        url = self.base_url.copy_with(raw_path=self._base_path + path.encode("ascii"))
-        try:
-            response = await self._client.request(method, url, data=form, headers=headers)
-        except httpx.TimeoutException:
-            raise PanelTimeout("پنل در مهلت مقرر پاسخ نداد.") from None
-        except (httpx.NetworkError, httpx.RemoteProtocolError):
-            raise PanelUnavailable("ارتباط با پنل برقرار نشد.") from None
-        except httpx.DecodingError:
-            raise PanelProtocolError("رمزگشایی پاسخ پنل انجام نشد.") from None
+        response = await self._client.request_panel(method, path, data=form, headers=headers)
         status = response.status_code
         if protected and status == 401 and not self.can_refresh_session:
             self._authenticated = False
@@ -135,14 +116,9 @@ class SanaeiAdapter(BasePanelAdapter):
         )
         if protected and (status == 401 or expired_status):
             raise _SessionExpired("نشست پنل منقضی شده یا معتبر نیست.")
-        if status >= 500 or status == 429:
-            raise PanelUnavailable("پنل فعلاً در دسترس نیست.")
         if status != 200:
             raise PanelProtocolError("کد پاسخ پنل با قرارداد نسخهٔ انتخاب‌شده مطابقت ندارد.")
-        try:
-            result = response.json()
-        except (ValueError, UnicodeError):
-            raise PanelProtocolError("پاسخ JSON پنل معتبر نیست.") from None
+        result = self._client.read_json(response)
         if not isinstance(result, dict) or type(result.get("success")) is not bool:
             raise PanelProtocolError("قالب پاسخ پنل معتبر نیست.")
         return result
