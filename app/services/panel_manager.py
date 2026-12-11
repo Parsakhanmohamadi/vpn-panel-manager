@@ -20,9 +20,9 @@ from app.panels.factory import create_panel_adapter
 from app.services.security import CredentialCipher, CredentialProtectionError
 
 PANEL_KINDS = {
-    "s294": ("sanaei", "2.9.4", "ثنایی ۲.۹.۴"),
-    "s342": ("sanaei", "3.4.2", "ثنایی ۳.۴.۲"),
-    "pg560": ("pasarguard", "5.6.0", "پاسارگارد ۵.۶.۰"),
+    "s2": ("sanaei", "2", "ثنایی نسخهٔ ۲"),
+    "s3": ("sanaei", "3", "ثنایی نسخهٔ ۳"),
+    "pg": ("pasarguard", "auto", "پاسارگارد"),
 }
 STATUS_TEXT = {
     PanelHealth.ONLINE: "🟢 آنلاین",
@@ -176,7 +176,9 @@ class PanelManager:
             status, error = PanelHealth.TIMEOUT, str(exc)
         except PanelUnavailable as exc:
             status, error = PanelHealth.OFFLINE, str(exc)
-        except (PanelProtocolError, UnsafePanelAddress, UnsupportedCapability) as exc:
+        except PanelProtocolError as exc:
+            error = f"پاسخ API با نوع یا نسخهٔ انتخاب‌شدهٔ پنل سازگار نیست. آدرس و گزینهٔ پنل را بررسی کنید.\n{exc}"
+        except (UnsafePanelAddress, UnsupportedCapability) as exc:
             error = str(exc)
         except (OSError, ValueError):
             error = "آدرس یا تنظیمات امنیتی اتصال معتبر نیست."

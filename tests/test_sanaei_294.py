@@ -247,15 +247,14 @@ async def test_login_success_requires_cookie_and_verified_response():
 
 
 @pytest.mark.asyncio
-async def test_factory_chooses_only_the_verified_version():
+@pytest.mark.parametrize("version", ["2", "2.9.2", "v2.9.4", "v2.14.7-beta.1"])
+async def test_factory_uses_major_version_for_sanaei_2(version):
     async with create_panel_adapter(
-        "sanaei", "v2.9.4", "https://panel.example/", SecretStr("user"), SecretStr("secret")
+        "sanaei", version, "https://panel.example/", SecretStr("user"), SecretStr("secret"),
     ) as panel:
         assert isinstance(panel, Sanaei294Adapter)
     with pytest.raises(UnsupportedCapability):
-        create_panel_adapter(
-            "sanaei", "v3.4.1", "https://panel.example/", SecretStr("user"), SecretStr("secret")
-        )
+        create_panel_adapter("sanaei", "20.9.4", "https://panel.example/", SecretStr("user"), SecretStr("secret"))
 
 
 @pytest.mark.asyncio
@@ -286,3 +285,59 @@ async def test_payment_uses_native_db_download_and_only_literal_outbound():
             await panel.reset_payment_counter("-alltags-")
         await panel.reset_payment_counter("proxy")
     assert resets == [{"tag": ["proxy"]}]
+
+
+@pytest.mark.asyncio
+async def test_legacy_v2_with_separate_status_and_backup_paths():
+    db = b"SQLite format 3\x00" + bytes(100)
+    calls = []
+
+    def respond(request):
+        path = request.url.raw_path.decode("ascii")
+        calls.append((request.method, path))
+        if path == PROBE:
+            return httpx.Response(404)
+        if path == f"{ROOT}/getSecretStatus":
+            return reply(False)
+        if path == LOGIN:
+            return reply(headers={"set-cookie": f"session=legacy; Path={ROOT}/"})
+        assert request.headers["cookie"] == "session=legacy"
+        if path == f"{ROOT}/server/status":
+            return reply(STATUS_OBJECT)
+        if path == TRAFFIC:
+            return reply(OUTBOUND_OBJECT)
+        assert path == f"{ROOT}/server/getDb"
+        return httpx.Response(200, content=db, headers={"content-type": "application/octet-stream"})
+
+    async with adapter(respond) as panel:
+        await panel.authenticate()
+        assert (await panel.get_outbound_traffic())[0].tag == "proxy"
+        assert await panel.download_backup() == (db, "db")
+    assert calls == [
+        ("POST", PROBE), ("POST", f"{ROOT}/getSecretStatus"), ("POST", LOGIN),
+        ("POST", f"{ROOT}/server/status"), ("GET", TRAFFIC), ("GET", f"{ROOT}/server/getDb"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_v2_6_keeps_two_factor_probe_when_using_old_status_route():
+    methods = []
+
+    def respond(request):
+        path = request.url.raw_path.decode("ascii")
+        if path == PROBE:
+            return reply(False)
+        if path == LOGIN:
+            return reply(headers={"set-cookie": f"3x-ui=auth; Path={ROOT}/"})
+        methods.append((request.method, path))
+        if path == STATUS:
+            return httpx.Response(404)
+        assert path == f"{ROOT}/server/status"
+        return reply(STATUS_OBJECT)
+
+    async with adapter(respond) as panel:
+        await panel.authenticate()
+        assert (await panel.get_server_stats()).uptime_seconds == 73
+    assert methods == [
+        ("GET", STATUS), ("POST", f"{ROOT}/server/status"), ("POST", f"{ROOT}/server/status"),
+    ]

@@ -11,6 +11,7 @@ from app.database.repositories.panels import PanelCredentials, TARIFF_NAMES
 from app.handlers.panel_ui import answer_callback, delete_secret_message, render
 from app.keyboards.panels import FormAction, action, menu
 from app.panels.base import PanelHealth
+from app.panels.factory import sanaei_major
 from app.panels.urls import validate_panel_base_url
 from app.services.group_reports import GroupReports
 from app.services.panel_tags import PanelTags
@@ -92,10 +93,12 @@ class PanelForm:
 
 
 def panel_label(panel_type: str, version: str) -> str:
-    return next(
-        (label for kind, known, label in PANEL_KINDS.values() if kind == panel_type and known == version),
-        f"{panel_type} {version}",
-    )
+    if panel_type == "pasarguard":
+        return PANEL_KINDS["pg"][2]
+    major = sanaei_major(version) if panel_type == "sanaei" else None
+    if major in {"2", "3"}:
+        return PANEL_KINDS[f"s{major}"][2]
+    return f"{panel_type} {version}"
 
 
 def parse_value(step: str, text: str) -> object:
@@ -132,7 +135,7 @@ async def show_step(message: Message, state: FSMContext, form: PanelForm, *, not
     rows = []
     step = form.step
     if step == "kind":
-        text = "نوع و نسخهٔ پنل را انتخاب کنید."
+        text = "نوع پنل را انتخاب کنید. برای ثنایی، شمارهٔ اصلی نسخه را انتخاب کنید."
         rows = [[form.button(label, "kind", key)] for key, (_, _, label) in PANEL_KINDS.items()]
     elif step == "fields":
         text = "فیلد موردنظر را انتخاب کنید."

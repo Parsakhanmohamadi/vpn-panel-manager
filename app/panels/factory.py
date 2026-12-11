@@ -1,3 +1,4 @@
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -7,6 +8,11 @@ from app.panels.base import BasePanelAdapter, UnsupportedCapability
 from app.panels.pasarguard import PasarGuardAdapter
 from app.panels.sanaei_294 import Sanaei294Adapter
 from app.panels.sanaei_342 import Sanaei342Adapter
+
+
+def sanaei_major(version: str) -> str | None:
+    match = re.fullmatch(r"[vV]?([0-9]+)(?:\.[0-9]+)*(?:[-+][0-9A-Za-z.-]+)?", version.strip())
+    return match[1] if match else None
 
 
 def create_panel_adapter(
@@ -21,8 +27,8 @@ def create_panel_adapter(
     allowed_private_networks: Sequence[str] = (),
     ca_file: Path | None = None,
 ) -> BasePanelAdapter:
-    version = panel_version.removeprefix("v")
-    if panel_type == "sanaei" and version == "3.4.2":
+    major = sanaei_major(panel_version) if panel_type == "sanaei" else None
+    if major == "3":
         return Sanaei342Adapter(
             base_url,
             username,
@@ -32,9 +38,9 @@ def create_panel_adapter(
             allowed_private_networks=allowed_private_networks,
             ca_file=ca_file,
         )
-    if panel_type == "sanaei" and version == "2.9.4":
+    if major == "2":
         if api_token is not None:
-            raise UnsupportedCapability("ثنایی ۲.۹.۴ برای خواندن آمار خروجی به نام کاربری و رمز نیاز دارد.")
+            raise UnsupportedCapability("ثنایی نسخهٔ ۲ برای خواندن آمار خروجی به نام کاربری و رمز نیاز دارد.")
         if username is None or password is None:
             raise ValueError("نام کاربری و رمز پنل لازم است.")
         return Sanaei294Adapter(
@@ -45,7 +51,7 @@ def create_panel_adapter(
             allowed_private_networks=allowed_private_networks,
             ca_file=ca_file,
         )
-    if panel_type == "pasarguard" and version == "5.6.0":
+    if panel_type == "pasarguard":
         if api_token is not None:
             raise UnsupportedCapability("ورود پاسارگارد در این Adapter با نام کاربری و رمز انجام می‌شود.")
         if username is None or password is None:
@@ -58,4 +64,4 @@ def create_panel_adapter(
             allowed_private_networks=allowed_private_networks,
             ca_file=ca_file,
         )
-    raise UnsupportedCapability("Adapter این نوع یا نسخهٔ پنل هنوز آماده نیست.")
+    raise UnsupportedCapability("این نوع پنل یا شمارهٔ اصلی نسخه پشتیبانی نمی‌شود.")

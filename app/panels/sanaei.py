@@ -1,6 +1,7 @@
 import asyncio
 from abc import abstractmethod
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -24,12 +25,14 @@ from app.panels.base import (
 )
 from app.panels.http import PanelHTTPClient
 
-_STATUS = "panel/api/server/status"
-_COOKIE_NAME = "3x-ui"
-
-
 class _SessionExpired(AuthenticationFailed):
     pass
+
+
+class PanelRouteUnavailable(PanelProtocolError):
+    def __init__(self, path: str) -> None:
+        super().__init__("مسیر لازم در API پنل پیدا نشد. آدرس و نسخهٔ انتخاب‌شده را بررسی کنید.")
+        self.path = path
 
 
 class _Memory(BaseModel):
@@ -63,6 +66,11 @@ _OUTBOUND_ROWS = TypeAdapter(list[_OutboundRow])
 
 class SanaeiAdapter(BasePanelAdapter):
     traffic_path: str
+    legacy_traffic_path: str | None = None
+    status_path = "panel/api/server/status"
+    status_method = "GET"
+    backup_path = "panel/api/server/getDb"
+    session_cookie_names = frozenset({"3x-ui"})
     status_404_can_expire_session = False
     can_refresh_session = True
     capabilities = frozenset({PanelCapability.SERVER_STATS, PanelCapability.OUTBOUND_TRAFFIC})
@@ -83,6 +91,7 @@ class SanaeiAdapter(BasePanelAdapter):
         self._lock = asyncio.Lock()
         self._authenticated = False
         self._status_route_verified = False
+        self._traffic_route_verified = False
         self._password_rejected = False
         self._payment_headers: dict[str, str] = {}
         self._client = PanelHTTPClient(
@@ -111,12 +120,14 @@ class SanaeiAdapter(BasePanelAdapter):
             raise AuthenticationFailed("توکن API پنل رد شد.")
         expired_status = (
             status == 404
-            and path == _STATUS
+            and path == self.status_path
             and self.status_404_can_expire_session
             and self._status_route_verified
         )
         if protected and (status == 401 or expired_status):
             raise _SessionExpired("نشست پنل منقضی شده یا معتبر نیست.")
+        if status in {404, 405}:
+            raise PanelRouteUnavailable(path)
         if status != 200:
             raise PanelProtocolError("کد پاسخ پنل با قرارداد نسخهٔ انتخاب‌شده مطابقت ندارد.")
         result = self._client.read_json(response)
@@ -125,7 +136,8 @@ class SanaeiAdapter(BasePanelAdapter):
         return result
 
     async def _read_object(self, path: str) -> object:
-        result = await self._read_json("GET", path, protected=True)
+        method = self.status_method if path == self.status_path else "GET"
+        result = await self._read_json(method, path, protected=True)
         if not result["success"]:
             raise PanelProtocolError("پنل نتوانست اطلاعات درخواست‌شده را ارائه کند.")
         return result.get("obj")
@@ -135,14 +147,19 @@ class SanaeiAdapter(BasePanelAdapter):
             result = _Status.model_validate(value)
         except ValidationError:
             raise PanelProtocolError("ساختار آمار سرور معتبر نیست.") from None
-        return ServerStats(result.cpu, result.mem.current, result.mem.total, result.uptime, result.xray.state)
+        stats = ServerStats(result.cpu, result.mem.current, result.mem.total, result.uptime, result.xray.state)
+        version = value.get("panelVersion") if isinstance(value, dict) else None
+        return replace(stats, panel_version=version.removeprefix("v")) if isinstance(version, str) and version else stats
+
+    async def _read_status(self) -> object:
+        return await self._read_object(self.status_path)
 
     async def _login(self, two_factor_code: SecretStr | None) -> ServerStats:
         if self._password_rejected:
             raise AuthenticationFailed("نام کاربری یا رمز پنل رد شده است.")
         self._client.cookies.clear()
         await self._establish_session(two_factor_code)
-        stats = self._parse_stats(await self._read_object(_STATUS))
+        stats = self._parse_stats(await self._read_status())
         self._status_route_verified = True
         self._authenticated = True
         return stats
@@ -152,17 +169,21 @@ class SanaeiAdapter(BasePanelAdapter):
         raise NotImplementedError
 
     def _has_session_cookie(self) -> bool:
-        return any(cookie.name == _COOKIE_NAME and cookie.value for cookie in self._client.cookies.jar)
+        return any(cookie.name in self.session_cookie_names and cookie.value for cookie in self._client.cookies.jar)
 
     async def _login_with_password(
-        self, two_factor_code: SecretStr | None, *, headers: dict[str, str] | None = None
+        self, two_factor_code: SecretStr | None, *, headers: dict[str, str] | None = None, legacy: bool = False
     ) -> None:
         if self._username is None or self._password is None:
             raise AuthenticationFailed("نام کاربری و رمز پنل لازم است.")
-        result = await self._read_json("POST", "getTwoFactorEnable", headers=headers)
-        two_factor_enabled = result.get("obj")
-        if not result["success"] or type(two_factor_enabled) is not bool:
-            raise PanelProtocolError("وضعیت ورود دومرحله‌ای پنل مشخص نیست.")
+        probe = "getSecretStatus" if legacy else "getTwoFactorEnable"
+        result = await self._read_json("POST", probe, headers=headers)
+        protected = result.get("obj")
+        if not result["success"] or type(protected) is not bool:
+            raise PanelProtocolError("وضعیت امنیتی ورود پنل مشخص نیست.")
+        if legacy and protected:
+            raise PanelProtocolError("این نسخهٔ قدیمی ثنایی برای ورود به کلمهٔ امنیتی جداگانه نیاز دارد.")
+        two_factor_enabled = protected
         form = {
             "username": self._username.get_secret_value(),
             "password": self._password.get_secret_value(),
@@ -180,18 +201,18 @@ class SanaeiAdapter(BasePanelAdapter):
         if not self._has_session_cookie():
             raise AuthenticationFailed("پنل کوکی نشست معتبر صادر نکرد.")
 
-    async def _read(self, path: str, *, two_factor_code: SecretStr | None = None) -> object:
+    async def _read(self, path: str | None = None, *, two_factor_code: SecretStr | None = None) -> object:
         async with self._lock:
             if not self._authenticated:
                 stats = await self._login(two_factor_code)
-                if path == _STATUS:
+                if path is None:
                     return stats
             try:
-                return await self._read_object(path)
+                return await self._read_object(path or self.status_path)
             except _SessionExpired:
                 self._authenticated = False
                 stats = await self._login(two_factor_code)
-                if path == _STATUS:
+                if path is None:
                     return stats
                 try:
                     return await self._read_object(path)
@@ -200,12 +221,12 @@ class SanaeiAdapter(BasePanelAdapter):
                     raise
 
     async def authenticate(self, *, two_factor_code: SecretStr | None = None) -> None:
-        result = await self._read(_STATUS, two_factor_code=two_factor_code)
+        result = await self._read(two_factor_code=two_factor_code)
         if not isinstance(result, ServerStats):
             self._parse_stats(result)
 
     async def get_server_stats(self) -> ServerStats:
-        result = await self._read(_STATUS)
+        result = await self._read()
         return result if isinstance(result, ServerStats) else self._parse_stats(result)
 
     async def health_check(self) -> PanelHealth:
@@ -222,7 +243,17 @@ class SanaeiAdapter(BasePanelAdapter):
         return PanelHealth.ONLINE
 
     async def get_outbound_traffic(self) -> tuple[OutboundTraffic, ...]:
-        result = await self._read(self.traffic_path)
+        path = self.traffic_path
+        try:
+            result = await self._read(path)
+        except PanelRouteUnavailable as exc:
+            alternate = self.legacy_traffic_path
+            if exc.path != path or alternate is None or path == alternate:
+                raise
+            if not self.can_refresh_session:
+                raise PanelProtocolError("این نسخه برای آمار اوت‌باند به ورود با حساب پنل نیاز دارد.") from None
+            result = await self._read(alternate)
+            path = alternate
         if result is None or result == []:
             raise TrafficUnavailable("آمار خروجی‌های پنل موجود نیست.")
         try:
@@ -238,6 +269,8 @@ class SanaeiAdapter(BasePanelAdapter):
                 raise PanelProtocolError("شناسه یا مجموع آمار خروجی پنل معتبر نیست.")
             seen.add(row.tag)
             samples.append(OutboundTraffic(row.tag, row.up, row.down, total, retrieved_at))
+        self.traffic_path = path
+        self._traffic_route_verified = True
         return tuple(samples)
 
     async def get_outbounds(self) -> tuple[str, ...]:
@@ -247,7 +280,7 @@ class SanaeiAdapter(BasePanelAdapter):
         async with self._lock:
             if not self._authenticated:
                 await self._login(None)
-            data = await self._client.download_panel_file("panel/api/server/getDb", max_bytes=45 * 1024 * 1024)
+            data = await self._client.download_panel_file(self.backup_path, max_bytes=45 * 1024 * 1024)
         if len(data) >= 100 and data.startswith(b"SQLite format 3\x00"):
             return data, "db"
         if len(data) >= 25 and data.startswith(b"PGDMP"):
@@ -257,6 +290,8 @@ class SanaeiAdapter(BasePanelAdapter):
     async def reset_payment_counter(self, identifier: str) -> None:
         if not identifier.strip() or identifier == "-alltags-":
             raise ValueError("فقط شناسهٔ یک خروجی مشخص قابل ریست است.")
+        if self.legacy_traffic_path is not None and not self._traffic_route_verified:
+            await self.get_outbound_traffic()
         async with self._lock:
             if not self._authenticated:
                 await self._login(None)
