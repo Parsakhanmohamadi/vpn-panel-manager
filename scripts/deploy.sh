@@ -78,6 +78,13 @@ fetch_install_commit() {
     git --git-dir="$store" rev-parse --verify 'FETCH_HEAD^{commit}'
 }
 
+deployment_uv() (
+    # runuser inherits the caller's working directory, which may be /root.
+    cd -- "$DATA_ROOT" || return 1
+    as_service_user env UV_CACHE_DIR="$UV_CACHE" UV_PYTHON_INSTALL_DIR="$PYTHON_RUNTIME" \
+        "$UV" --no-config "$@"
+)
+
 bootstrap_python() {
     local requirements=$1
     if [[ ! -x "$UV" ]]; then
@@ -88,8 +95,7 @@ bootstrap_python() {
     chmod -R a+rX,go-w "$UV_INSTALLER" || return 1
     if ! find_python >/dev/null 2>&1; then
         install -d -m 0755 -o "$SERVICE_USER" -g "$SERVICE_USER" "$PYTHON_RUNTIME" || return 1
-        as_service_user env UV_CACHE_DIR="$UV_CACHE" UV_PYTHON_INSTALL_DIR="$PYTHON_RUNTIME" \
-            "$UV" --no-config python install --no-bin "$PYTHON_VERSION" || return 1
+        deployment_uv python install --no-bin "$PYTHON_VERSION" || return 1
         chown -hR root:root "$PYTHON_RUNTIME" || return 1
         chmod -R a+rX,go-w "$PYTHON_RUNTIME" || return 1
     fi
@@ -97,8 +103,7 @@ bootstrap_python() {
 }
 
 find_python() {
-    as_service_user env UV_CACHE_DIR="$UV_CACHE" UV_PYTHON_INSTALL_DIR="$PYTHON_RUNTIME" \
-        "$UV" --no-config python find --managed-python "$PYTHON_VERSION"
+    deployment_uv python find --no-project --system --managed-python "$PYTHON_VERSION"
 }
 
 prepare_release() {
@@ -120,8 +125,8 @@ prepare_release() {
     chmod -R u=rwX,go=rX "$release" || return 1
     python=$(find_python) || return 1
     install -d -m 0755 -o "$SERVICE_USER" -g "$SERVICE_USER" "$release/.venv" || return 1
-    as_service_user env UV_CACHE_DIR="$UV_CACHE" "$UV" --no-config venv --python "$python" "$release/.venv" || return 1
-    as_service_user env UV_CACHE_DIR="$UV_CACHE" "$UV" --no-config pip sync --require-hashes \
+    deployment_uv venv --python "$python" "$release/.venv" || return 1
+    deployment_uv pip sync --require-hashes \
         --only-binary=:all: --default-index https://pypi.org/simple --python "$release/.venv/bin/python" \
         "$release/requirements.txt" || return 1
     chown -hR root:root "$release/.venv" || return 1

@@ -319,3 +319,46 @@ def test_installer_copies_checkout_commit_into_local_store(tmp_path, shallow):
     git(*identity, "commit", "-am", "next update")
     git(f"--git-dir={store}", "fetch", "--no-tags", upstream, "refs/heads/main")
     assert git(f"--git-dir={store}", "show", "FETCH_HEAD:example") == "next update"
+
+
+def test_deployment_uv_ignores_root_working_directory_and_uses_managed_python(tmp_path):
+    caller = tmp_path / "root"
+    data = tmp_path / "data"
+    caller.mkdir()
+    data.mkdir()
+    uv = tmp_path / "uv"
+    uv.write_text(
+        '#!/bin/bash\n'
+        '[[ "$PWD" == "$EXPECTED_DATA_ROOT" ]] || exit 13\n'
+        '[[ "$UV_CACHE_DIR" == "$EXPECTED_DATA_ROOT/cache" ]] || exit 2\n'
+        '[[ "$UV_PYTHON_INSTALL_DIR" == "$EXPECTED_DATA_ROOT/python" ]] || exit 3\n'
+        'printf "%s\\n" "$*"\n'
+    )
+    uv.chmod(0o755)
+    cmd = """
+source "$1"
+DATA_ROOT=$2
+UV_CACHE=$DATA_ROOT/cache
+PYTHON_RUNTIME=$DATA_ROOT/python
+UV=$3
+export EXPECTED_DATA_ROOT=$DATA_ROOT
+runuser() {
+    [[ "$1" == -u && "$2" == "$SERVICE_USER" && "$3" == -- && "$4" == env && "$5" == -i ]]
+    shift 5
+    env -i EXPECTED_DATA_ROOT="$DATA_ROOT" "$@"
+}
+find_python
+deployment_uv python install --no-bin "$PYTHON_VERSION"
+deployment_uv venv --python /example/python /example/venv
+deployment_uv pip sync --require-hashes /example/requirements.txt
+"""
+    result = subprocess.run(
+        ["bash", "-ec", cmd, "_", str(DEPLOY), str(data), str(uv)],
+        cwd=caller, check=True, capture_output=True, text=True,
+    )
+    assert result.stdout.splitlines() == [
+        "--no-config python find --no-project --system --managed-python 3.12.14",
+        "--no-config python install --no-bin 3.12.14",
+        "--no-config venv --python /example/python /example/venv",
+        "--no-config pip sync --require-hashes /example/requirements.txt",
+    ]
