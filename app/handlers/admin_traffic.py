@@ -17,7 +17,7 @@ from app.keyboards.panels import action, menu
 from app.panels.base import PanelError
 from app.services.group_reports import GroupReports
 from app.services.panel_manager import PanelChanged, PanelManager
-from app.services.pricing import PanelConsumption, PricingInput
+from app.services.pricing import PanelConsumption, PricingInput, traffic_counters
 from app.services.traffic_service import AdminSnapshot, AdminUsage, TrafficService, format_bytes
 
 
@@ -178,7 +178,8 @@ async def _open_cost(
     assert flow.report is not None
     report = flow.report
     measured_at = max((sample.retrieved_at for sample in report.samples), default=datetime.now(UTC))
-    reading = PanelConsumption(flow.panel, report.total_bytes, not report.unavailable and report.total_bytes is not None)
+    reading = PanelConsumption(flow.panel, report.total_bytes, not report.unavailable and report.total_bytes is not None,
+                               counters=traffic_counters(report))
     flow.view = "report"
     flow.open_cost_on_report = False
     await state.set_data({"admin_flow": flow})

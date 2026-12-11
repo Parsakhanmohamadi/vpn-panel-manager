@@ -1092,7 +1092,7 @@ async def test_monitor_reuses_adapter_until_connection_changes_and_then_closes_i
 
 
 @pytest.mark.asyncio
-async def test_group_settings_creates_six_forum_topics_and_audits_settings(telegram, manager, monkeypatch):
+async def test_group_settings_creates_seven_forum_topics_and_audits_settings(telegram, manager, monkeypatch):
     from types import SimpleNamespace
     from app.services.group_reports import TOPICS
 
@@ -1103,14 +1103,14 @@ async def test_group_settings_creates_six_forum_topics_and_audits_settings(teleg
         side_effect=[SimpleNamespace(status="administrator", can_manage_topics=True), SimpleNamespace(status="creator")],
     ))
     monkeypatch.setattr(bot, "create_forum_topic", AsyncMock(
-        side_effect=[SimpleNamespace(message_thread_id=i) for i in range(10, 16)],
+        side_effect=[SimpleNamespace(message_thread_id=i) for i in range(10, 17)],
     ))
     monkeypatch.setattr(bot, "send_message", AsyncMock())
     await telegram.text("/start")
     await telegram.press("اتصال به گروه تلگرامی")
     await telegram.press("اتصال گروه")
     await telegram.text(str(group_id))
-    assert "شش تاپیک" in telegram.last.text
+    assert "هفت تاپیک" in telegram.last.text
     assert [call.args for call in bot.create_forum_topic.await_args_list] == [(group_id, name) for name in TOPICS.values()]
     await telegram.text("/start")
     await telegram.press("⚙️ تنظیمات")
@@ -1149,7 +1149,7 @@ async def test_group_reports_persist_and_compute_midnight_totals_by_tariff(manag
     group_id = -1001234567890
     bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
                get_chat_member=AsyncMock(return_value=SimpleNamespace(status="creator")),
-               create_forum_topic=AsyncMock(side_effect=[SimpleNamespace(message_thread_id=i) for i in range(1, 7)]),
+               create_forum_topic=AsyncMock(side_effect=[SimpleNamespace(message_thread_id=i) for i in range(1, 8)]),
                send_message=AsyncMock())
     reports = GroupReports(manager)
     await reports.connect(bot, group_id, 101)
@@ -1195,7 +1195,7 @@ async def test_group_permission_and_partial_topic_creation_are_recoverable(manag
     from app.services.group_reports import GroupReports, GroupSetupError, TOPICS
 
     chat_id = -1001234567890
-    topics = [SimpleNamespace(message_thread_id=i) for i in range(1, 7)]
+    topics = [SimpleNamespace(message_thread_id=i) for i in range(1, 8)]
     bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
                get_chat_member=AsyncMock(return_value=SimpleNamespace(status="member")),
                create_forum_topic=AsyncMock())
@@ -1230,7 +1230,7 @@ async def test_group_report_marks_reset_and_missed_intervals_as_incomplete(manag
     panel, _ = await manager.panel(panel_id)
     bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
                get_chat_member=AsyncMock(return_value=SimpleNamespace(status="creator")),
-               create_forum_topic=AsyncMock(side_effect=[SimpleNamespace(message_thread_id=i) for i in range(1, 7)]),
+               create_forum_topic=AsyncMock(side_effect=[SimpleNamespace(message_thread_id=i) for i in range(1, 8)]),
                send_message=AsyncMock())
     reports = GroupReports(manager)
     await reports.connect(bot, -1001234567890, 101)
@@ -1288,3 +1288,128 @@ async def test_group_samples_include_all_visible_sources_until_defaults_are_save
     result = {sample.panel.id: sample.counters for sample in await collect_samples(manager)}
     assert result[sanaei] == {"upload/b": 3, "download/b": 5}
     assert result[pasarguard] == {"1": 10}
+
+
+@pytest.mark.asyncio
+async def test_tag_assignment_and_cost_select_only_the_panels_in_the_tag(telegram, manager):
+    from app.services.panel_tags import PanelTags
+
+    await telegram.text("/start")
+    await telegram.press("مدیریت تگ‌ها")
+    await telegram.press("افزودن تگ")
+    await telegram.text("تهران")
+    assert "تهران" in telegram.last.text
+    tag = (await PanelTags(manager.sessions).list())[0]
+    tagged = await seed(manager, replace(draft("Tehran A"), tag_id=tag.id))
+    await seed(manager, draft("Another location", "https://other.example/"))
+    await telegram.text("/start")
+    await telegram.press("🖥 مدیریت پنل‌ها")
+    await telegram.press("📋 Tehran A")
+    assert "تگ: تهران" in telegram.last.text
+    untagged = await seed(manager, draft("Tehran B", "https://other-tehran.example/"))
+    await telegram.text("/start")
+    await telegram.press("🖥 مدیریت پنل‌ها")
+    await telegram.press("📋 Tehran B")
+    await telegram.press("✏️ ویرایش")
+    await telegram.press("تگ سرور")
+    await telegram.press("تهران")
+    await telegram.press("بررسی و ادامه")
+    await telegram.press("✅ تأیید و ذخیره")
+    assert {panel.id for panel in await manager.list_panels(tag_id=tag.id)} == {tagged, untagged}
+    await telegram.text("/start")
+    await telegram.press("💰 محاسبه هزینه مصرف")
+    await telegram.press("محاسبه هزینه بر اساس تگ")
+    await telegram.press("تهران")
+    await telegram.press("استفاده از پیش‌فرض همهٔ پنل‌ها")
+    assert "تگ «تهران»" in telegram.last.text
+    assert "2 پنل" in telegram.last.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backup_fails", [False, True])
+async def test_payment_backs_up_before_reset_and_never_resets_unselected_sources(manager, monkeypatch, backup_fails):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.database.models import TelegramReportGroup
+    from app.services.group_reports import GroupReports, TOPICS
+    from app.services.payments import PaymentError, PaymentService
+    from app.services.pricing import PanelConsumption, PricingInput, price_report
+
+    now = datetime.now(UTC)
+    first = draft("Sanaei")
+    sanaei = await seed(manager, first)
+    pg = await seed(manager, replace(first, name="PasarGuard", connection=replace(
+        first.connection, panel_type="pasarguard", panel_version="5.6.0", base_url="https://pasarguard.example/",
+    )))
+    p1, _ = await manager.panel(sanaei)
+    p2, _ = await manager.panel(pg)
+    outbounds = (OutboundTraffic("chosen", 1, 2, 3, now), OutboundTraffic("untouched", 3, 5, 8, now))
+    events = []
+
+    async def send_backup(*args, **kwargs):
+        events.append(("backup", kwargs["message_thread_id"]))
+        if backup_fails:
+            raise OSError("offline")
+
+    async def send_message(_chat, text, **kwargs):
+        events.append(("message", kwargs["message_thread_id"], text))
+
+    async def reset(adapter, identifier):
+        events.append(("reset", adapter.base_url, identifier))
+
+    monkeypatch.setattr(MockAdapter, "download_backup", AsyncMock(return_value=(b"backup", "db")), raising=False)
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", AsyncMock(return_value=outbounds), raising=False)
+    monkeypatch.setattr(MockAdapter, "get_admin_traffic", AsyncMock(return_value=AdminTrafficReport(
+        (AdminTraffic(PanelAdmin(2, "admin"), 10, 100, now),), (), AdminScope.ALL,
+    )), raising=False)
+    monkeypatch.setattr(MockAdapter, "reset_payment_counter", reset, raising=False)
+
+    chat_id = -1001234567890
+    topics = dict(zip(TOPICS, range(1, 8), strict=True))
+    async with manager.sessions.begin() as session:
+        session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
+    bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
+               get_chat_member=AsyncMock(return_value=SimpleNamespace(status="creator")),
+               me=AsyncMock(return_value=SimpleNamespace(username="panel_test_bot")),
+               send_document=AsyncMock(side_effect=send_backup), send_message=AsyncMock(side_effect=send_message))
+    payments = PaymentService(manager, GroupReports(manager))
+    source = PricingInput((
+        PanelConsumption(p1, 3, True, counters={"chosen": 3}),
+        PanelConsumption(p2, 10, True, counters={"2": 10}),
+    ), now)
+    quote = price_report(await PricingService(manager).rates_for(source.readings), 1)
+    payment_id = await payments.publish(bot, 101, source, quote)
+    with pytest.raises(PaymentError):
+        await payments.execute(bot, 202, payment_id)
+    if backup_fails:
+        with pytest.raises(PaymentError):
+            await payments.execute(bot, 101, payment_id)
+        assert not any(event[0] == "reset" for event in events)
+        assert (await payments.get(payment_id)).status == "failed"
+    else:
+        await payments.execute(bot, 101, payment_id)
+        assert [event[0] for event in events] == ["message", "backup", "message", "reset", "reset", "message"]
+        assert events[1] == ("backup", topics["backup"])
+        assert events[2][1] == topics["payments"]
+        assert events[3:5] == [
+            ("reset", p1.base_url, "chosen"), ("reset", p2.base_url, "2"),
+        ]
+        assert (await payments.get(payment_id)).progress["completed"] == [[sanaei, "chosen"], [pg, "2"]]
+    with pytest.raises(PaymentError):
+        await payments.execute(bot, 101, payment_id)
+
+
+@pytest.mark.asyncio
+async def test_payment_deep_link_routes_to_private_confirmation_only_for_creator(telegram, manager):
+    from app.database.models import Payment
+
+    payment_id = "a" * 24
+    async with manager.sessions.begin() as session:
+        session.add(Payment(id=payment_id, actor_id=101, chat_id=-1001234567890, status="pending",
+                            payload={"rows": [{}]}, progress={}))
+    await telegram.text(f"/start pay_{payment_id}")
+    assert "قابل بازگشت نیست" in telegram.last.text
+    assert telegram.button("تأیید پرداخت و ریست") == f"pay:{payment_id}"
+    await telegram.text("/start pay_" + "b" * 24)
+    assert "معتبر نیست" in telegram.last.text

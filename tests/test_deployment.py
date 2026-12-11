@@ -260,7 +260,7 @@ if [[ "$1" == install ]]; then /usr/bin/cp "$GIT_STUB" "$MOCK_BIN/git"; fi
         return
     assert run.returncode == 0, run.stderr
     assert lines[1:3] == ["apt-get update", "apt-get install -y --no-install-recommends git ca-certificates"]
-    assert lines[3].startswith("git clone --depth 1 --branch feat/telegram-group-reports ")
+    assert lines[3].startswith("git clone --depth 1 --branch feat/panel-tags-and-payments ")
     assert lines[4] == "installer ran"
     assert not Path(path_log.read_text().strip()).exists()
 

@@ -13,7 +13,7 @@ if [[ "${BASH_SOURCE[0]}" == /dev/fd/* || "${BASH_SOURCE[0]}" == /proc/self/fd/*
 
         checkout=$(mktemp -d)
         trap 'rm -rf -- "$checkout"' EXIT
-        git clone --depth 1 --branch feat/telegram-group-reports \
+        git clone --depth 1 --branch feat/panel-tags-and-payments \
             https://github.com/Parsakhanmohamadi/vpn-panel-manager.git "$checkout"
         bash "$checkout/install.sh"
     )

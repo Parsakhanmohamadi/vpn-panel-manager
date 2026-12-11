@@ -58,9 +58,9 @@ def test_migration_creates_expected_schema_and_detects_no_drift(tmp_path):
         names = {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert names == {
             "alembic_version", "panels", "tariffs", "traffic_sources", "bot_settings", "panel_monitor_states",
-            "telegram_report_groups", "telegram_report_messages",
+            "telegram_report_groups", "telegram_report_messages", "panel_tags", "payments",
         }
-        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0003",)
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0004",)
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
 
 

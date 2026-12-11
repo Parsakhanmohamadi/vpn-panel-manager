@@ -30,6 +30,14 @@ class Base(DeclarativeBase):
     pass
 
 
+class PanelTag(Base):
+    __tablename__ = "panel_tags"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    normalized_name: Mapped[str] = mapped_column(unique=True)
+
+
 class Panel(Base):
     __tablename__ = "panels"
     __table_args__ = (
@@ -41,6 +49,7 @@ class Panel(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str]
+    tag_id: Mapped[int | None] = mapped_column(ForeignKey("panel_tags.id"), index=True)
     panel_type: Mapped[str]
     panel_version: Mapped[str]
     base_url: Mapped[str]
@@ -136,3 +145,17 @@ class TelegramReportMessage(Base):
     chat_id: Mapped[int] = mapped_column(ForeignKey("telegram_report_groups.chat_id", ondelete="CASCADE"))
     topic: Mapped[str]
     body: Mapped[str]
+
+class Payment(Base):
+    __tablename__ = "payments"
+    __table_args__ = (
+        Index("uq_payment_processing", "status", unique=True, sqlite_where=text("status = 'processing'")),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    actor_id: Mapped[int]
+    chat_id: Mapped[int]
+    status: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    payload: Mapped[dict] = mapped_column(JSON)
+    progress: Mapped[dict] = mapped_column(JSON, default=dict)

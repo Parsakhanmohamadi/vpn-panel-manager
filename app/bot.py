@@ -13,12 +13,14 @@ from app.database.models import PanelMonitorState, TelegramReportGroup
 from app.database.session import make_engine
 from app.handlers.monitor_alerts import send_monitor_alert
 from app.handlers.panels import make_panel_router
+from app.handlers.payments import make_payments_router
 from app.handlers.start import make_start_router
 from app.middlewares.auth import AuthMiddleware
 from app.services.group_reports import GroupReports
 from app.services.monitoring import MonitorService
 from app.services.monitoring_settings import MonitoringSettings
 from app.services.panel_manager import PanelManager
+from app.services.payments import PaymentService
 from app.services.security import CredentialCipher
 
 
@@ -38,17 +40,19 @@ def create_dispatcher(
     )
     dispatcher.update.outer_middleware(AuthMiddleware(authorized_user_ids))
     dispatcher.update.outer_middleware(dispatcher.fsm)
-    dispatcher.include_router(make_start_router(management_enabled=panel_manager is not None))
     if panel_manager is not None:
         dispatcher["panel_manager"] = panel_manager
         reports = group_reports or GroupReports(panel_manager)
         dispatcher["group_reports"] = reports
+        dispatcher["payments"] = PaymentService(panel_manager, reports)
+        dispatcher.include_router(make_payments_router())
         panel_manager.error_reporter = reports.error
         dispatcher["monitoring_settings"] = monitoring_settings or MonitoringSettings(
             panel_manager.sessions, Settings(_env_file=None),
         )
         dispatcher.include_router(make_panel_router(timezone=timezone))
 
+    dispatcher.include_router(make_start_router(management_enabled=panel_manager is not None))
     return dispatcher
 
 
@@ -73,6 +77,7 @@ async def run_bot(token: str, authorized_user_ids: frozenset[int], settings: Set
         dispatcher = create_dispatcher(
             authorized_user_ids, panel_manager=manager, monitoring_settings=options, group_reports=group_reports, timezone=timezone,
         )
+        await dispatcher["payments"].recover_interrupted()
         async with Bot(token=token) as bot:
             monitor = MonitorService(
                 manager, options, partial(send_monitor_alert, bot, authorized_user_ids, timezone),

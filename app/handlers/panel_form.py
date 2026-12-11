@@ -13,6 +13,7 @@ from app.keyboards.panels import FormAction, action, menu
 from app.panels.base import PanelHealth
 from app.panels.urls import validate_panel_base_url
 from app.services.group_reports import GroupReports
+from app.services.panel_tags import PanelTags
 from app.services.panel_manager import (
     PANEL_KINDS, STATUS_TEXT, Connection, ConnectionCheck, EditSnapshot, PanelChanged, PanelInput, PanelManager,
 )
@@ -25,9 +26,11 @@ _FIELDS = {
     "password": "رمز پنل",
     "name": "نام دلخواه سرور",
     **{f"price{i}": name for i, name in enumerate(TARIFF_NAMES, start=1)},
+    "tag": "تگ سرور",
 }
 _STEPS = tuple(_FIELDS)
-_PRICES = _STEPS[-3:]
+_PRICES = ("price1", "price2", "price3")
+_TAGS_PER_PAGE = 8
 _MANUAL = "manual_code"
 _OTP = "code"
 
@@ -46,6 +49,8 @@ class PanelForm:
     sequential: bool = True
     check: ConnectionCheck | None = None
     manual_id: int | None = None
+    tags: tuple[tuple[int, str], ...] = ()
+    tag_page: int = 0
 
     @classmethod
     def from_edit(cls, screen: int, original: EditSnapshot) -> "PanelForm":
@@ -57,6 +62,7 @@ class PanelForm:
             "username": connection.credentials.username,
             "password": connection.credentials.password,
             "name": data.name,
+            "tag": data.tag_id,
             **dict(zip(_PRICES, data.tariffs, strict=True)),
         }
         return cls(screen, original=original, values=values, step="fields", sequential=False)
@@ -69,6 +75,7 @@ class PanelForm:
                 PanelCredentials(self.values["username"], self.values["password"]),
             ),
             tuple(self.values[key] for key in _PRICES),
+            self.values.get("tag"),
         )
 
     def button(self, text: str, command: str, value: str = "") -> InlineKeyboardButton:
@@ -131,6 +138,20 @@ async def show_step(message: Message, state: FSMContext, form: PanelForm, *, not
         text = "فیلد موردنظر را انتخاب کنید."
         rows = [[form.button(label, "field", key)] for key, label in _FIELDS.items()]
         rows.append([form.button("بررسی و ادامه", "review")])
+    elif step == "tag":
+        text = "یک تگ برای این سرور انتخاب کنید (اختیاری)."
+        start = form.tag_page * _TAGS_PER_PAGE
+        for tag_id, label in form.tags[start:start + _TAGS_PER_PAGE]:
+            mark = "✓ " if form.values.get("tag") == tag_id else ""
+            rows.append([form.button(mark + label, "tag", str(tag_id))])
+        nav = []
+        if form.tag_page:
+            nav.append(form.button("◀️ قبلی", "tag_page", str(form.tag_page - 1)))
+        if start + _TAGS_PER_PAGE < len(form.tags):
+            nav.append(form.button("بعدی ▶️", "tag_page", str(form.tag_page + 1)))
+        if nav:
+            rows.append(nav)
+        rows.append([form.button("بدون تگ", "tag", "0")])
     elif step in {_OTP, _MANUAL}:
         text = "کد شش‌رقمی فعلی ورود دومرحله‌ای پنل را ارسال کنید."
     else:
@@ -148,7 +169,7 @@ async def show_step(message: Message, state: FSMContext, form: PanelForm, *, not
 async def _review(
     message: Message, state: FSMContext, form: PanelForm, manager: PanelManager, *, code: SecretStr | None = None
 ) -> None:
-    missing = next((name for name in _STEPS if name not in form.values), None)
+    missing = next((name for name in _STEPS if name != "tag" and name not in form.values), None)
     if missing is not None:
         form.step = missing
         await show_step(message, state, form, notice="اطلاعات هنوز کامل نیست.")
@@ -176,10 +197,12 @@ async def _review(
         form.check = None
 
     form.step = "confirm"
+    tag = await PanelTags(manager.sessions).get(draft.tag_id) if draft.tag_id is not None else None
     text = (
         f"خلاصهٔ پنل\n\nنام سرور: {draft.name}\n"
         f"نوع پنل: {panel_label(draft.connection.panel_type, draft.connection.panel_version)}\n"
         f"آدرس: {draft.connection.base_url}\n"
+        f"تگ: {tag.name if tag else 'بدون تگ'}\n"
         + "\n".join(f"{name}: {price:,} تومان" if price else f"{name}: غیرفعال"
                     for name, price in zip(TARIFF_NAMES, draft.tariffs, strict=True))
     )
@@ -203,9 +226,19 @@ async def _advance(message: Message, state: FSMContext, form: PanelForm, manager
             await _review(message, state, form, manager)
             return
         form.step = _STEPS[index + 1]
+        if form.step == "tag":
+            await _load_tags(form, manager)
+            if not form.tags:
+                await _review(message, state, form, manager)
+                return
     else:
         form.step = "fields"
     await show_step(message, state, form)
+
+
+async def _load_tags(form: PanelForm, manager: PanelManager) -> None:
+    form.tags = tuple((tag.id, tag.name) for tag in await PanelTags(manager.sessions).list())
+    form.tag_page = 0
 
 
 async def start_manual_code(message: Message, state: FSMContext, panel_id: int, check: ConnectionCheck) -> None:
@@ -242,7 +275,7 @@ def make_form_router() -> Router:
             if form.original is not None:
                 before = form.original.data
                 fields = [label for label, field in (
-                    ("نام", "name"), ("تنظیمات اتصال", "connection"), ("تعرفه‌ها", "tariffs"),
+                    ("نام", "name"), ("تنظیمات اتصال", "connection"), ("تعرفه‌ها", "tariffs"), ("تگ", "tag_id"),
                 ) if getattr(before, field) != getattr(draft, field)]
                 operation = "پنل را ویرایش کرد" + (f" ({'، '.join(fields)})" if fields else "")
             await group_reports.audit(callback.from_user.id, operation, panel_id)
@@ -260,6 +293,16 @@ def make_form_router() -> Router:
             await show_step(message, state, form)
         elif command == "field" and form.step == "fields" and value in _FIELDS:
             form.step = value
+            if value == "tag":
+                await _load_tags(form, panel_manager)
+            await show_step(message, state, form)
+        elif command == "tag" and form.step == "tag":
+            available = {str(tag_id): tag_id for tag_id, _ in form.tags}
+            if value == "0" or value in available:
+                form.values["tag"] = available.get(value)
+                await _advance(message, state, form, panel_manager)
+        elif command == "tag_page" and form.step == "tag" and value.isascii() and value.isdecimal():
+            form.tag_page = min(int(value), max(0, (len(form.tags) - 1) // _TAGS_PER_PAGE))
             await show_step(message, state, form)
         elif command == "review" and form.step in {"fields", "failed"}:
             await _review(message, state, form, panel_manager)
@@ -284,7 +327,7 @@ def make_form_router() -> Router:
         step = form.step
         if step in {"username", "password", _OTP, _MANUAL}:
             await delete_secret_message(message)
-        if step not in {*_STEPS[1:], _OTP, _MANUAL}:
+        if step == "tag" or step not in {*_STEPS[1:], _OTP, _MANUAL}:
             return
         if message.text is None:
             await show_step(message, state, form, notice="لطفاً مقدار را به صورت متن ارسال کنید.")

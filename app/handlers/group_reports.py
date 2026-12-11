@@ -82,7 +82,7 @@ def make_group_router() -> Router:
             return
         await state.clear()
         await message.answer(
-            "گروه متصل شد و شش تاپیک آماده‌اند.",
+            "گروه متصل شد و هفت تاپیک آماده‌اند.",
             reply_markup=menu([group_button("اتصال به گروه تلگرامی", "open")]),
         )
 

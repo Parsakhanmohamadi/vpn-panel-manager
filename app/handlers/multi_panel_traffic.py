@@ -20,7 +20,8 @@ from app.keyboards.panels import action, menu
 from app.panels.base import PanelError, TwoFactorRequired, UnsupportedCapability
 from app.services.multi_panel_traffic import MultiPanelReport, MultiPanelTrafficService, PanelTrafficResult, TrafficSelection
 from app.services.panel_manager import PanelChanged, PanelManager
-from app.services.pricing import PanelConsumption, PricingInput
+from app.services.panel_tags import PanelTags
+from app.services.pricing import PanelConsumption, PricingInput, traffic_counters
 from app.services.security import CredentialProtectionError
 from app.services.traffic_service import AdminUsage, OutboundReport, TrafficService, format_bytes
 
@@ -56,6 +57,8 @@ class BatchFlow:
     detail_page: int = 0
     code_panel: int = 0
     view: str = "panels"
+    tag_id: int | None = None
+    tag_name: str | None = None
 
     @property
     def chosen(self) -> tuple[Panel, ...]:
@@ -121,6 +124,22 @@ async def start_multi_panel_report(
     await _show_panels(message, state, BatchFlow(panels, message.message_id, selected, open_cost_on_report=for_cost))
 
 
+async def start_tag_cost(message: Message, state: FSMContext, manager: PanelManager, tag_id: int) -> None:
+    tag = await PanelTags(manager.sessions).get(tag_id)
+    panels = tuple(await manager.list_panels(tag_id=tag_id)) if tag is not None else ()
+    if not panels:
+        await render(
+            message, "پنلی با این تگ برای محاسبه پیدا نشد.",
+            menu([action("↩️ انتخاب تگ", "cost_tags")]), screen=message.message_id,
+        )
+        return
+    flow = BatchFlow(
+        panels, message.message_id, frozenset(panel.id for panel in panels),
+        open_cost_on_report=True, tag_id=tag.id, tag_name=tag.name,
+    )
+    await _show_setup(message, state, flow)
+
+
 async def _show_setup(message: Message, state: FSMContext, flow: BatchFlow) -> None:
     flow.view = "setup"
     panel = flow.current
@@ -135,7 +154,8 @@ async def _show_setup(message: Message, state: FSMContext, flow: BatchFlow) -> N
         choice = "پیش‌فرض پنل" if previous is None else f"{len(previous)} منبع انتخاب‌شده"
         text += f"\nانتخاب فعلی: {choice}"
         rows.insert(1, [flow.button("ادامه با انتخاب فعلی", "keep")])
-    navigation = [flow.button("↩️ انتخاب پنل‌ها", "panels")]
+    navigation = ([action("↩️ انتخاب تگ", "cost_tags")] if flow.tag_id is not None
+                  else [flow.button("↩️ انتخاب پنل‌ها", "panels")])
     if flow.setup_index:
         navigation.append(flow.button("◀️ پنل قبلی", "previous"))
     rows.append(navigation)
@@ -145,12 +165,15 @@ async def _show_setup(message: Message, state: FSMContext, flow: BatchFlow) -> N
 async def _show_confirmation(message: Message, state: FSMContext, flow: BatchFlow) -> None:
     flow.view = "confirm"
     default_count = sum(flow.choices[panel.id] is None for panel in flow.chosen)
+    heading = f"تگ «{flow.tag_name}»\n" if flow.tag_id is not None else ""
+    origin = action("↩️ انتخاب تگ", "cost_tags") if flow.tag_id is not None else flow.button("↩️ انتخاب پنل‌ها", "panels")
+    back = [flow.button("↩️ پنل قبلی", "previous"), origin]
     await _show(
         message, state, flow,
-        f"📊 {len(flow.chosen)} پنل برای خواندن آماده‌اند.\nپنل با منابع پیش‌فرض: {default_count}\n"
+        f"{heading}📊 {len(flow.chosen)} پنل برای خواندن آماده‌اند.\nپنل با منابع پیش‌فرض: {default_count}\n"
         f"پنل با منابع انتخابی: {len(flow.chosen) - default_count}",
         [flow.button("✅ دریافت گزارش", "run")],
-        [flow.button("↩️ پنل قبلی", "previous"), flow.button("↩️ انتخاب پنل‌ها", "panels")],
+        back,
     )
 
 
@@ -331,14 +354,14 @@ async def _open_cost(
 ) -> None:
     assert flow.report is not None
     readings = tuple(
-        PanelConsumption(item.selection.panel, item.total_bytes, item.complete, item.error)
+        PanelConsumption(item.selection.panel, item.total_bytes, item.complete, item.error, traffic_counters(item.usage))
         for item in flow.report.results
     )
     flow.view = "report"
     flow.open_cost_on_report = False
     await state.set_data({"batch_flow": flow})
     await start_cost_report(
-        message, state, manager, PricingInput(readings, flow.report.generated_at), flow,
+        message, state, manager, PricingInput(readings, flow.report.generated_at, flow.tag_id, flow.tag_name), flow,
         flow.button("↩️ بازگشت به گزارش مصرف", "back_report"),
     )
 
@@ -349,6 +372,13 @@ async def _collect(
     code: SecretStr | None = None,
 ) -> None:
     flow.screen = await render(message, "در حال دریافت حجم مصرفی پنل‌ها…", screen=flow.screen)
+    if flow.tag_id is not None:
+        current = await service.traffic.panels.list_panels(tag_id=flow.tag_id)
+        current_revisions = [(panel.id, panel.created_at, panel.updated_at) for panel in current]
+        previous_revisions = [(panel.id, panel.created_at, panel.updated_at) for panel in flow.chosen]
+        if current_revisions != previous_revisions:
+            await start_tag_cost(message, state, service.traffic.panels, flow.tag_id)
+            return
     if retry and flow.report is not None:
         flow.report = await service.retry(flow.report, panel_id=panel_id, code=code)
     else:
@@ -485,7 +515,7 @@ def make_multi_panel_router(*, timezone: ZoneInfo) -> Router:
         command, item = callback_data.action, callback_data.item
         traffic = TrafficService(panel_manager)
         service = MultiPanelTrafficService(traffic)
-        if command == "panels":
+        if command == "panels" and flow.tag_id is None:
             await _show_panels(message, state, flow)
         elif flow.view == "panels":
             await _handle_panel_selection(message, state, flow, command, item)

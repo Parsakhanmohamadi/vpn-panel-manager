@@ -11,11 +11,11 @@ from aiogram.exceptions import (
     TelegramServerError,
 )
 from aiogram.types import LinkPreviewOptions
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.models import TelegramReportGroup, TelegramReportMessage
+from app.database.models import Payment, TelegramReportGroup, TelegramReportMessage
 from app.services.group_traffic import INTERVAL, collect_samples, daily_cost, daily_volume, interval_bytes, record_interval
 from app.services.panel_manager import PanelManager
 from app.services.pricing import PricingService
@@ -28,6 +28,7 @@ TOPICS = {
     "errors": "گزارش خطاها",
     "changes": "گزارش تغییرات",
     "finance": "حساب و کتاب",
+    "payments": "پرداختی‌ها",
 }
 REPORT_TIMEZONE = ZoneInfo("Asia/Tehran")
 SAMPLE_GRACE = timedelta(minutes=2)
@@ -69,7 +70,7 @@ class GroupReports:
             return await session.scalar(select(TelegramReportGroup).where(TelegramReportGroup.active.is_(True)))
 
     @staticmethod
-    async def _authorize(bot: Bot, chat_id: int, actor: int) -> None:
+    async def _authorize(bot: Bot, chat_id: int, actor: int):
         chat = await bot.get_chat(chat_id)
         if chat.type != ChatType.SUPERGROUP or not chat.is_forum:
             raise GroupSetupError("گروه باید سوپرگروه باشد و قابلیت تاپیک در آن فعال باشد.")
@@ -80,7 +81,8 @@ class GroupReports:
             raise GroupSetupError("ربات را مدیر گروه کن و مجوز مدیریت تاپیک‌ها را به آن بده.")
         administrator = await bot.get_chat_member(chat_id, actor)
         if administrator.status not in {ChatMemberStatus.CREATOR, ChatMemberStatus.ADMINISTRATOR}:
-            raise GroupSetupError("برای اتصال، حساب تلگرام شما باید مدیر همان گروه باشد.")
+            raise GroupSetupError("حساب تلگرام شما باید مدیر همان گروه باشد.")
+        return chat
 
     async def connect(self, bot: Bot, chat_id: int, actor: int) -> None:
         async with self._lock:
@@ -95,20 +97,34 @@ class GroupReports:
                 if group is None:
                     group = TelegramReportGroup(chat_id=chat_id, active=False, topics={}, checkpoint={})
                     session.add(group)
-                topics = dict(group.topics)
-            for key, name in TOPICS.items():
-                if key not in topics:
-                    thread = await bot.create_forum_topic(chat_id, name)
-                    topics[key] = thread.message_thread_id
-                    async with self.sessions.begin() as session:
-                        group = await session.get(TelegramReportGroup, chat_id)
-                        group.topics = dict(topics)
+            await self._ensure_topics(bot, group)
             async with self.sessions.begin() as session:
                 group = await session.get(TelegramReportGroup, chat_id)
                 group.active, group.checkpoint = True, {}
                 enqueue(session, chat_id, "changes", [f"مدیر {actor} — گزارش‌های گروه را فعال کرد."])
             self._generation += 1
             self._last_errors.clear()
+
+    async def _ensure_topics(self, bot: Bot, group: TelegramReportGroup) -> None:
+        for key, name in TOPICS.items():
+            if key not in group.topics:
+                thread = await bot.create_forum_topic(group.chat_id, name)
+                topics = {**group.topics, key: thread.message_thread_id}
+                async with self.sessions.begin() as session:
+                    saved = await session.get(TelegramReportGroup, group.chat_id)
+                    saved.topics = topics
+                group.topics = topics
+
+    async def payment_destination(self, bot: Bot, actor: int, *, backups: bool) -> TelegramReportGroup:
+        async with self._lock:
+            group = await self.active_group()
+            if group is None:
+                raise GroupSetupError("ابتدا گروه تلگرامی را به ربات وصل کنید.")
+            chat = await self._authorize(bot, group.chat_id, actor)
+            if backups and (getattr(chat, "username", None) or getattr(chat, "active_usernames", None)):
+                raise GroupSetupError("ارسال فایل پشتیبان ثنایی فقط به گروه خصوصی انجام می‌شود.")
+            await self._ensure_topics(bot, group)
+            return group
 
     async def disconnect(self, bot: Bot, chat_id: int, actor: int) -> bool:
         async with self._lock:
@@ -118,6 +134,9 @@ class GroupReports:
             async with self.sessions.begin() as session:
                 saved = await session.get(TelegramReportGroup, chat_id)
                 saved.active, saved.checkpoint = False, {}
+                await session.execute(update(Payment).where(
+                    Payment.chat_id == chat_id, Payment.status == "pending",
+                ).values(status="expired"))
                 await session.execute(delete(TelegramReportMessage).where(TelegramReportMessage.chat_id == chat_id))
             self._generation += 1
             try:
@@ -166,6 +185,16 @@ class GroupReports:
         group = await self.active_group()
         if group is None:
             return
+        if TOPICS.keys() - group.topics.keys():
+            async with self._lock:
+                current = await self.active_group()
+                if current is None or group.chat_id != current.chat_id or generation != self._generation:
+                    return
+                try:
+                    await self._ensure_topics(bot, current)
+                except TelegramAPIError:
+                    logger.warning("Unable to provision a new Telegram report topic")
+                group = current
         async with self.sessions() as session:
             queue = TelegramReportMessage
             ranks = select(

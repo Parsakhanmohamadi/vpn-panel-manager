@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.database.models import Panel
+from app.database.models import Panel, PanelTag
 from app.database.repositories.panels import PanelCredentials, PanelRepository
 from app.panels.base import (
     AuthenticationFailed, BasePanelAdapter, PanelHealth, PanelProtocolError, PanelTimeout, PanelUnavailable,
@@ -50,6 +50,7 @@ class PanelInput:
     name: str
     connection: Connection
     tariffs: tuple[int, int, int]
+    tag_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -101,9 +102,9 @@ class PanelManager:
             page = max(0, min(page, (total - 1) // size))
             return await repo.list(offset=page * size, limit=size), total, page
 
-    async def list_panels(self) -> list[Panel]:
+    async def list_panels(self, *, tag_id: int | None = None) -> list[Panel]:
         async with self.sessions() as session:
-            return await PanelRepository(session, self.cipher).list()
+            return await PanelRepository(session, self.cipher).list(tag_id=tag_id)
 
     async def panel(self, panel_id: int) -> tuple[Panel, tuple[int, int, int]]:
         async with self.sessions() as session:
@@ -121,7 +122,7 @@ class PanelManager:
             if panel is None or credentials is None:
                 raise PanelChanged
             connection = Connection(panel.panel_type, panel.panel_version, panel.base_url, credentials)
-            return EditSnapshot(panel, PanelInput(panel.name, connection, await repo.tariffs(panel_id)),
+            return EditSnapshot(panel, PanelInput(panel.name, connection, await repo.tariffs(panel_id), panel.tag_id),
                                 await repo.sources(panel_id))
 
     def make_adapter(self, connection: Connection) -> BasePanelAdapter:
@@ -194,10 +195,12 @@ class PanelManager:
             raise ValueError("پیش از ذخیره، اتصال تنظیمات جدید باید تأیید شود.")
         async with self.sessions.begin() as session:
             repo = PanelRepository(session, self.cipher)
+            if draft.tag_id is not None and await session.get(PanelTag, draft.tag_id) is None:
+                raise ValueError("تگ انتخاب‌شده در دسترس نیست.")
             if original is None:
                 panel = await repo.add(
                     name=draft.name, panel_type=connection.panel_type, panel_version=connection.panel_version,
-                    base_url=connection.base_url, credentials=connection.credentials,
+                    base_url=connection.base_url, credentials=connection.credentials, tag_id=draft.tag_id,
                 )
             else:
                 panel = original.panel
@@ -209,7 +212,7 @@ class PanelManager:
                     assert check is not None
                     values.update(status=check.status.value, last_checked_at=check.checked_at,
                                   last_online_at=check.checked_at, last_error=None)
-                if not await repo.update_settings(panel, name=draft.name, connection=values):
+                if not await repo.update_settings(panel, name=draft.name, connection=values, tag_id=draft.tag_id):
                     raise PanelChanged
                 if changed:
                     await repo.reset_monitor(panel.id)

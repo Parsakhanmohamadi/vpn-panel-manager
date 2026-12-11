@@ -241,6 +241,25 @@ class PasarGuardAdapter(BasePanelAdapter):
             scope,
         )
 
+    async def reset_payment_counter(self, identifier: str) -> None:
+        if not identifier.isascii() or not identifier.isdecimal() or not 1 <= int(identifier) < 2**63:
+            raise ValueError("شناسهٔ ادمین انتخاب‌شده معتبر نیست.")
+        async with self._lock:
+            token = self._token or await self._login()
+            self._client.cookies.clear()
+            response = await self._client.request_panel(
+                "POST", f"api/admin/by-id/{identifier}/reset",
+                headers={"Authorization": f"Bearer {token.get_secret_value()}"},
+            )
+            if response.status_code != 200:
+                raise PanelProtocolError("پاسارگارد صفرسازی ادمین را تأیید نکرد.")
+            try:
+                admin = _AdminRow.model_validate(self._client.read_json(response))
+            except ValidationError:
+                raise PanelProtocolError("پاسخ صفرسازی ادمین معتبر نیست.") from None
+            if admin.id != int(identifier) or admin.used_traffic != 0:
+                raise PanelProtocolError("پاسخ پنل صفرسازی ادمین انتخاب‌شده را تأیید نکرد.")
+
     async def close(self) -> None:
         self._token = None
         await self._client.aclose()

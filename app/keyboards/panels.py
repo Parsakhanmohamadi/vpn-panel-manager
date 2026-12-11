@@ -35,5 +35,5 @@ def main_menu() -> InlineKeyboardMarkup:
         [action("➕ افزودن پنل", "add"), action("🖥 مدیریت پنل‌ها", "list")],
         [action("📊 حجم مصرفی", "traffic"), action("💰 محاسبه هزینه مصرف", "cost")],
         [action("📈 آمار کلی", "stats"), action("⚙️ تنظیمات", "settings")],
-        [group_button("اتصال به گروه تلگرامی", "open")],
+        [action("مدیریت تگ‌ها", "tags"), group_button("اتصال به گروه تلگرامی", "open")],
     )

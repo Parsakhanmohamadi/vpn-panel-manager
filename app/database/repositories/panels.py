@@ -32,9 +32,10 @@ class PanelRepository:
         panel_version: str,
         base_url: str,
         credentials: PanelCredentials,
+        tag_id: int | None = None,
     ) -> Panel:
         panel = Panel(
-            name=name,
+            name=name, tag_id=tag_id,
             **self.connection_values(panel_type, panel_version, base_url, credentials),
         )
         self.session.add(panel)
@@ -56,8 +57,10 @@ class PanelRepository:
     async def count(self) -> int:
         return await self.session.scalar(select(func.count()).select_from(Panel)) or 0
 
-    async def list(self, *, offset: int = 0, limit: int | None = None) -> list[Panel]:
+    async def list(self, *, offset: int = 0, limit: int | None = None, tag_id: int | None = None) -> list[Panel]:
         query = select(Panel).order_by(Panel.id).offset(offset).limit(limit)
+        if tag_id is not None:
+            query = query.where(Panel.tag_id == tag_id)
         return list(await self.session.scalars(query))
 
     async def tariffs(self, panel_id: int) -> tuple[int, int, int]:
@@ -134,9 +137,9 @@ class PanelRepository:
             query = query.where(tuple_(TrafficSource.source_type, TrafficSource.source_identifier).not_in(valid))
         await self.session.execute(query)
 
-    async def update_settings(self, panel: Panel, *, name: str, connection: dict) -> bool:
+    async def update_settings(self, panel: Panel, *, name: str, connection: dict, tag_id: int | None) -> bool:
         result = await self.session.execute(
-            update(Panel).where(self._revision(panel)).values(name=name, **connection)
+            update(Panel).where(self._revision(panel)).values(name=name, tag_id=tag_id, **connection)
         )
         return bool(result.rowcount)
 
