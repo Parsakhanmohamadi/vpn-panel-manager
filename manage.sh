@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set +x
 set -Eeuo pipefail
+export LC_ALL=C.UTF-8 LANGUAGE=en
 
 ENTRY=$(readlink -f -- "${BASH_SOURCE[0]}")
 SCRIPT_ROOT=$(dirname -- "$ENTRY")
@@ -8,34 +9,34 @@ SCRIPT_ROOT=$(dirname -- "$ENTRY")
 source "$SCRIPT_ROOT/scripts/deploy.sh"
 
 usage() {
-    printf '%s\n' 'استفاده: sudo vpn-panel-manager [فرمان]' \
-        'فرمان‌ها: start, stop, restart, status, logs, token, users, backup, restore [FILE], update [BRANCH], uninstall'
+    printf '%s\n' 'Usage: sudo vpn-panel-manager [COMMAND]' \
+        'Commands: start, stop, restart, status, logs, token, users, backup, restore [FILE], update [BRANCH], uninstall'
 }
 
 change_credential() {
     local field=$1 value=''
     if [[ "$field" == VPN_PANEL_BOT_TOKEN ]]; then
-        read -rs -p 'توکن جدید: ' value || return 1
+        read -rs -p 'New Telegram bot token: ' value || return 1
         printf '\n' >&2
     else
-        read -r -p 'آیدی عددی کاربران مجاز را با کاما وارد کنید: ' value || return 1
+        read -r -p 'Authorized Telegram user IDs (comma-separated): ' value || return 1
     fi
     printf '%s\n' "$value" | "$SYSTEM_PYTHON" "$DATA_TOOL" configure "$ENV_FILE" "$field" || return 1
     if systemctl is-active --quiet "$SERVICE_NAME"; then
         systemctl restart "$SERVICE_NAME" || return 1
     fi
-    printf '%s\n' 'تنظیمات ذخیره شد.'
+    printf '%s\n' 'Settings saved.'
 }
 
 restore_command() {
     local archive=${1:-} target
     if [[ -z "$archive" ]]; then
-        read -r -p 'مسیر فایل پشتیبان: ' archive || return 1
+        read -r -p 'Backup file path: ' archive || return 1
     fi
     target=$(readlink -f -- "$CURRENT") || return 1
-    confirm_action 'دیتابیس، کلید و تنظیمات فعلی از پشتیبان انتخابی بازیابی شوند؟' || return 0
+    confirm_action 'Restore the database, encryption key, and settings from the selected backup?' || return 0
     apply_with_rollback "$target" "$archive" preserve || return 1
-    printf '%s\n' 'بازیابی انجام شد.'
+    printf '%s\n' 'Backup restored.'
 }
 
 update_command() {
@@ -44,28 +45,28 @@ update_command() {
         read -r branch < "$BRANCH_FILE" || return 1
     fi
     if [[ -z "$branch" ]]; then
-        read -r -p 'نام شاخهٔ GitHub: ' branch || return 1
+        read -r -p 'GitHub branch name: ' branch || return 1
     fi
-    git check-ref-format "refs/heads/$branch" || { fail 'نام شاخه معتبر نیست.'; return 1; }
+    git check-ref-format "refs/heads/$branch" || { fail 'Invalid branch name.'; return 1; }
     git --git-dir="$SOURCE_REPO" fetch --no-tags origin "refs/heads/$branch" || return 1
     commit=$(git --git-dir="$SOURCE_REPO" rev-parse --verify 'FETCH_HEAD^{commit}') || return 1
     if [[ "$(readlink -f -- "$CURRENT" 2>/dev/null)" == "$RELEASES/$commit" ]]; then
-        printf '%s\n' 'این نسخه در حال حاضر نصب شده است.'
+        printf '%s\n' 'This version is already installed.'
         return 0
     fi
     prepare_release "$commit" || return 1
     apply_with_rollback "$RELEASES/$commit" '' preserve || return 1
     printf '%s\n' "$branch" > "$BRANCH_FILE" || return 1
-    printf 'به‌روزرسانی انجام شد. Commit: %s\n' "$commit"
+    printf 'Update complete. Commit: %s\n' "$commit"
 }
 
 uninstall_command() {
-    confirm_action 'سرویس و فایل‌های برنامه حذف شوند؟ دیتابیس، کلید و پشتیبان‌ها حفظ می‌شوند.' || return 0
+    confirm_action 'Uninstall the service and application files? The database, key, and backups will be kept.' || return 0
     systemctl disable --now "$SERVICE_NAME" || return 1
     rm -f -- "$UNIT_PATH" "$MANAGE_LINK" || return 1
     systemctl daemon-reload || return 1
     rm -rf -- "$INSTALL_ROOT" || return 1
-    printf '%s\n' 'ربات حذف شد. دیتابیس، کلید و پشتیبان‌ها باقی مانده‌اند.'
+    printf '%s\n' 'The service was uninstalled. The database, key, and backups were kept.'
     exit 0
 }
 
@@ -93,7 +94,7 @@ if [[ "${1:-}" == --help ]]; then
 fi
 require_root
 if [[ ! -L "$CURRENT" || ! -f "$DATA_TOOL" ]]; then
-    fail 'VPN Panel Manager نصب نشده است.'
+    fail 'VPN Panel Manager is not installed.'
     exit 1
 fi
 if (( $# )); then
@@ -103,13 +104,13 @@ if (( $# )); then
 fi
 choices=(exit start stop restart status logs token users backup restore update uninstall)
 while true; do
-    printf '\n%s\n' '۱. شروع ربات' '۲. توقف ربات' '۳. راه‌اندازی مجدد' \
-        '۴. وضعیت ربات' '۵. مشاهدهٔ لاگ‌ها' '۶. تغییر توکن تلگرام' '۷. تغییر کاربران مجاز' \
-        '۸. پشتیبان‌گیری' '۹. بازیابی پشتیبان' '۱۰. به‌روزرسانی' '۱۱. حذف ربات' '۰. خروج'
-    read -r -p 'انتخاب: ' number || exit 0
+    printf '\n%s\n' '1. Start service' '2. Stop service' '3. Restart service' \
+        '4. Show service status' '5. View logs' '6. Change Telegram bot token' '7. Change authorized users' \
+        '8. Create a backup' '9. Restore a backup' '10. Update' '11. Uninstall' '0. Exit'
+    read -r -p 'Select an option: ' number || exit 0
     [[ "$number" =~ ^([0-9]|1[01])$ ]] || continue
     [[ "$number" != 0 ]] || exit 0
     # Hold the deployment lock only for the selected operation, not while the menu is idle.
-    ( lock_deployment; run_command "${choices[number]}" ) || printf '%s\n' 'فرمان کامل نشد.' >&2
+    ( lock_deployment; run_command "${choices[number]}" ) || printf '%s\n' 'The command did not complete.' >&2
     [[ -L "$CURRENT" ]] || exit 0
 done

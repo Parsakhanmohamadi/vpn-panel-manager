@@ -165,7 +165,7 @@ apply_with_rollback "$target" '' preserve
 """.replace("FAILURE", failure)
     result = shell_management(tmp_path, local_deployment, script)
     assert result.returncode == 1, (result.stdout, result.stderr)
-    assert "بازگردانده شدند" in result.stderr
+    assert "The previous data and settings were restored." in result.stderr
     assert (tmp_path / "current").resolve() == tmp_path / "old"
     assert (tmp_path / "active").is_file()
     assert len(list((tmp_path / "backups").glob("*.tar.gz"))) == 1
@@ -205,7 +205,7 @@ if check_platform ubuntu 20.04 amd64 || check_platform debian 12 i386; then exit
     for name in ("install.sh", "manage.sh"):
         subprocess.run(["bash", "-n", str(ROOT / name)], check=True)
         result = subprocess.run([str(ROOT / name), "--help"], check=True, text=True, capture_output=True)
-        assert "استفاده" in result.stdout
+        assert result.stdout.startswith("Usage: ")
     subprocess.run(["bash", "-n", str(DEPLOY)], check=True)
 
 

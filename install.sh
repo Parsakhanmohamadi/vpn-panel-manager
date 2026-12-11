@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set +x
 set -Eeuo pipefail
+export LC_ALL=C.UTF-8 LANGUAGE=en
 
 # Process substitution passes a file descriptor, so there is no checkout next to this script.
 if [[ "${BASH_SOURCE[0]}" == /dev/fd/* || "${BASH_SOURCE[0]}" == /proc/self/fd/* ]]; then
     bootstrap_checkout() (
+        export LC_ALL=C.UTF-8 LANGUAGE=en
         umask 077
         if ! command -v git >/dev/null || [[ ! -r /etc/ssl/certs/ca-certificates.crt ]]; then
             apt-get update
@@ -19,7 +21,7 @@ if [[ "${BASH_SOURCE[0]}" == /dev/fd/* || "${BASH_SOURCE[0]}" == /proc/self/fd/*
     )
 
     if (( $# != 0 )); then
-        printf '%s\n' 'فرمان نصب آنلاین آرگومان نمی‌گیرد.' >&2
+        printf '%s\n' 'The online installer takes no arguments.' >&2
         exit 2
     fi
     if (( EUID != 0 )); then
@@ -36,11 +38,11 @@ SOURCE_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 source "$SOURCE_ROOT/scripts/deploy.sh"
 
 if [[ "${1:-}" == "--help" ]]; then
-    printf '%s\n' 'استفاده: sudo ./install.sh' 'نصب از نسخهٔ commit‌شدهٔ همین checkout انجام می‌شود.'
+    printf '%s\n' 'Usage: sudo ./install.sh' 'Installs the committed revision from this checkout.'
     exit 0
 fi
 if (( $# != 0 )); then
-    fail 'برای راهنما ./install.sh --help را اجرا کنید.'
+    fail 'Run ./install.sh --help for usage.'
     exit 2
 fi
 require_root
@@ -48,7 +50,7 @@ require_root
 source /etc/os-release
 check_platform "$ID" "$VERSION_ID" "$(dpkg --print-architecture)"
 if [[ ! -d /run/systemd/system ]]; then
-    fail 'برای نصب، systemd باید مدیر سرویس فعال سیستم باشد.'
+    fail 'Installation requires systemd as the active service manager.'
     exit 1
 fi
 lock_deployment
@@ -59,7 +61,7 @@ if ! id "$SERVICE_USER" >/dev/null 2>&1; then
     useradd --system --user-group --home-dir "$DATA_ROOT" --shell /usr/sbin/nologin "$SERVICE_USER"
 fi
 if [[ "$(id -u "$SERVICE_USER")" == 0 ]]; then
-    fail 'حساب سرویس باید غیر Root باشد.'
+    fail 'The service account must be a non-root user.'
     exit 1
 fi
 install -d -m 0755 "$INSTALL_ROOT" "$RELEASES" "$DATA_ROOT"
@@ -71,11 +73,11 @@ case "$origin" in
     https://*)
         authority=${origin#https://}
         if [[ "${authority%%/*}" == *@* ]]; then
-            fail 'برای ریپوی خصوصی از اعتبارنامهٔ Git استفاده کنید. توکن را در URL قرار ندهید.'
+            fail 'For a private repository, use a Git credential helper instead of putting a token in the URL.'
             exit 1
         fi ;;
     ssh://*|git@*:*) ;;
-    *) fail 'آدرس origin باید Git بر بستر HTTPS یا SSH باشد.'; exit 1 ;;
+    *) fail 'The Git origin must use HTTPS or SSH.'; exit 1 ;;
 esac
 if [[ ! -d "$SOURCE_REPO" ]]; then
     git init --bare "$SOURCE_REPO"
@@ -98,7 +100,7 @@ else
     "$SYSTEM_PYTHON" "$DATA_TOOL" check-config "$ENV_FILE"
 fi
 if [[ -f "$DATABASE" && ! -f "$KEY" ]]; then
-    fail 'دیتابیس موجود است اما کلید آن پیدا نشد. کلید اصلی را بازیابی کنید.'
+    fail 'The database exists but its encryption key is missing. Restore the original key.'
     exit 1
 fi
 app_command "$release" --init-key

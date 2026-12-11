@@ -31,7 +31,7 @@ def _normalize_config(field: str, value: str) -> str:
         parts = [part.strip() for part in value.split(",")]
         if all(re.fullmatch(r"[1-9][0-9]{0,18}", part) and int(part) < 2**63 for part in parts):
             return ",".join(dict.fromkeys(parts))
-    raise DeploymentDataError("توکن یا فهرست آیدی‌های تلگرام معتبر نیست.")
+    raise DeploymentDataError("Invalid Telegram bot token or authorized user IDs.")
 
 
 def _config_values(path: Path) -> dict[str, str]:
@@ -87,23 +87,23 @@ def _validate_bundle(paths: dict[str, Path]) -> None:
         cipher = Fernet(paths[KEY].read_bytes().strip())
         with closing(_read_only(paths[DATABASE])) as db:
             if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-                raise DeploymentDataError("دیتابیس پشتیبان سالم نیست.")
+                raise DeploymentDataError("The backup database failed its integrity check.")
             if db.execute("SELECT version_num FROM alembic_version").fetchone() is None:
-                raise DeploymentDataError("نسخهٔ دیتابیس پشتیبان معتبر نیست.")
+                raise DeploymentDataError("Invalid backup database version.")
             for username, password in db.execute("SELECT encrypted_username, encrypted_password FROM panels"):
                 cipher.decrypt(username)
                 cipher.decrypt(password)
     except DeploymentDataError:
         raise
     except (ValueError, InvalidToken, sqlite3.Error):
-        raise DeploymentDataError("دیتابیس و کلید پشتیبان معتبر یا سازگار نیستند.") from None
+        raise DeploymentDataError("The backup database and encryption key are invalid or incompatible.") from None
 
 
 def backup(database: Path, key: Path, config: Path, output: Path) -> None:
     temporary = None
     try:
         if any(path.is_symlink() or not path.is_file() for path in (database, key, config)):
-            raise DeploymentDataError("فایل‌های دیتابیس، کلید و تنظیمات باید فایل معمولی باشند.")
+            raise DeploymentDataError("The database, encryption key, and configuration must be regular files.")
         with TemporaryDirectory() as work:
             snapshot = Path(work) / DATABASE
             with closing(_read_only(database)) as source, closing(sqlite3.connect(snapshot)) as destination:
@@ -129,7 +129,7 @@ def _unpack(archive_path: Path, work: Path) -> dict[str, Path]:
     with tarfile.open(archive_path, mode="r|gz") as archive:
         for entry in archive:
             if entry.name not in MEMBERS or entry.name in files or not entry.isfile():
-                raise DeploymentDataError("ساختار فایل پشتیبان معتبر نیست.")
+                raise DeploymentDataError("Invalid backup archive structure.")
             path = work / entry.name
             source = archive.extractfile(entry)
             assert source is not None
@@ -137,7 +137,7 @@ def _unpack(archive_path: Path, work: Path) -> dict[str, Path]:
                 shutil.copyfileobj(source, target)
             files[entry.name] = path
     if set(files) != set(MEMBERS):
-        raise DeploymentDataError("فایل‌های مورد نیاز در پشتیبان وجود ندارند.")
+        raise DeploymentDataError("The backup archive is missing required files.")
     _validate_bundle(files)
     return files
 
@@ -159,7 +159,7 @@ def restore(archive: Path, database: Path, key: Path, config: Path, *, uid: int,
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="ابزار دادهٔ نصب VPN Panel Manager")
+    parser = argparse.ArgumentParser(description="VPN Panel Manager deployment data utility")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("backup", "restore"):
         command = commands.add_parser(name)
@@ -191,7 +191,7 @@ def main() -> int:
         print(exc, file=sys.stderr)
         return 1
     except (OSError, sqlite3.Error, tarfile.TarError, EOFError, ValueError):
-        print("عملیات فایل تنظیمات یا پشتیبان انجام نشد.", file=sys.stderr)
+        print("The configuration or backup operation failed.", file=sys.stderr)
         return 1
     return 0
 
