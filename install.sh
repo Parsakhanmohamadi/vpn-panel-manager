@@ -13,7 +13,7 @@ if [[ "${BASH_SOURCE[0]}" == /dev/fd/* || "${BASH_SOURCE[0]}" == /proc/self/fd/*
 
         checkout=$(mktemp -d)
         trap 'rm -rf -- "$checkout"' EXIT
-        git clone --depth 1 --branch feat/panel-tags-and-payments \
+        git clone --depth 1 \
             https://github.com/Parsakhanmohamadi/vpn-panel-manager.git "$checkout"
         bash "$checkout/install.sh"
     )
@@ -106,7 +106,7 @@ app_command "$release" --init-key
 install -m 0644 "$release/scripts/vpn-panel-manager.service" "$UNIT_PATH"
 systemctl daemon-reload
 apply_with_rollback "$RELEASES/$commit" '' yes
-if [[ ! -e "$BRANCH_FILE" && -n "$branch" ]]; then
+if [[ -n "$branch" ]]; then
     printf '%s\n' "$branch" > "$BRANCH_FILE"
 fi
 systemctl enable "$SERVICE_NAME"

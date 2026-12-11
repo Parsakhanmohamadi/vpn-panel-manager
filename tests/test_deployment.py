@@ -210,13 +210,13 @@ if check_platform ubuntu 20.04 amd64 || check_platform debian 12 i386; then exit
 
 
 @pytest.mark.parametrize(
-    ("download_host", "curl_status"),
-    [("api.github.com", 0), ("raw.githubusercontent.com", 0), ("api.github.com", 22)],
+    ("curl_status", "has_git"),
+    [(0, False), (0, True), (22, False)],
 )
-def test_readme_install_command_bootstraps_git_and_runs_the_installer_in_one_command(tmp_path, download_host, curl_status):
+def test_readme_install_command_bootstraps_git_and_runs_the_installer_in_one_command(tmp_path, curl_status, has_git):
     command = next(
         line for line in (ROOT / "README.md").read_text().splitlines()
-        if line.startswith("bash <(curl ") and download_host in line
+        if line.startswith("bash <(curl ")
     )
     commands = tmp_path / "commands"
     commands.mkdir()
@@ -244,6 +244,8 @@ printf '%s\\n' '#!/bin/bash' 'printf "installer ran\\n" >>"$COMMAND_LOG"' >"$che
 printf 'apt-get %s\\n' "$*" >>"$COMMAND_LOG"
 if [[ "$1" == install ]]; then /usr/bin/cp "$GIT_STUB" "$MOCK_BIN/git"; fi
 """)
+    if has_git:
+        (commands / "git").symlink_to(git)
     log = tmp_path / "commands.log"
     path_log = tmp_path / "checkout.log"
     env = os.environ | {
@@ -253,15 +255,19 @@ if [[ "$1" == install ]]; then /usr/bin/cp "$GIT_STUB" "$MOCK_BIN/git"; fi
     }
     run = subprocess.run(["bash", "-c", command], cwd=tmp_path, env=env, capture_output=True, text=True)
     lines = log.read_text().splitlines()
-    assert download_host in lines[0]
+    url = "https://raw.githubusercontent.com/Parsakhanmohamadi/vpn-panel-manager/HEAD/install.sh"
+    assert lines[0] == f"curl -fsSL {url}"
     if curl_status:
         assert run.returncode != 0 and len(lines) == 1
         assert not path_log.exists()
         return
     assert run.returncode == 0, run.stderr
-    assert lines[1:3] == ["apt-get update", "apt-get install -y --no-install-recommends git ca-certificates"]
-    assert lines[3].startswith("git clone --depth 1 --branch feat/panel-tags-and-payments ")
-    assert lines[4] == "installer ran"
+    if not has_git:
+        assert lines[1:3] == ["apt-get update", "apt-get install -y --no-install-recommends git ca-certificates"]
+    else:
+        assert not any(line.startswith("apt-get ") for line in lines)
+    assert lines[-2].startswith("git clone --depth 1 https://github.com/Parsakhanmohamadi/vpn-panel-manager.git ")
+    assert lines[-1] == "installer ran"
     assert not Path(path_log.read_text().strip()).exists()
 
 

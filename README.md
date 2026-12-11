@@ -7,19 +7,10 @@
 برای نصب، همین یک فرمان را روی Ubuntu 22.04، Ubuntu 24.04 یا Debian 12 با systemd اجرا کنید. معماری‌های amd64 و arm64 پشتیبانی می‌شوند. فرمان را در Bash روی سروری که `curl` دارد اجرا کنید. نصب‌کننده در صورت نیاز Git را نصب می‌کند و بقیهٔ مراحل را انجام می‌دهد.
 
 ```bash
-bash <(curl -fsSL -u Parsakhanmohamadi -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/Parsakhanmohamadi/vpn-panel-manager/contents/install.sh?ref=feat%2Fpanel-tags-and-payments' || printf '\nexit 1\n')
+bash <(curl -fsSL https://raw.githubusercontent.com/Parsakhanmohamadi/vpn-panel-manager/HEAD/install.sh || printf '\nexit 1\n')
 ```
 
-ریپو در دورهٔ توسعه خصوصی است. توکن GitHub با دسترسی خواندن محتوای ریپو را در اعلان رمز `curl` وارد کنید. اگر Git در حساب Root اعتبارنامهٔ معتبر نداشته باشد، هنگام دریافت کد نام کاربری و توکن را هم می‌پرسد. نصب‌کننده هنگام نصب اول توکن تلگرام و آیدی‌های مجاز را می‌پرسد و Python 3.12، محیط مجازی، وابستگی‌های قفل‌شده، کلید رمزنگاری، Migration و سرویس `vpn-panel-manager.service` را آماده می‌کند. سرویس با حساب غیر Root اجرا و برای شروع پس از راه‌اندازی سرور فعال می‌شود.
-
-<details>
-<summary>فرمان کوتاه برای زمانی که ریپو عمومی شود</summary>
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Parsakhanmohamadi/vpn-panel-manager/refs/heads/feat/panel-tags-and-payments/install.sh)
-```
-
-</details>
+این فرمان نسخهٔ شاخهٔ پیش‌فرض گیت‌هاب را می‌گیرد. نصب نخست، توکن ربات تلگرام و آیدی‌های مجاز را می‌پرسد و Python، وابستگی‌ها، دیتابیس و سرویس را راه‌اندازی می‌کند. اجرای دوبارهٔ همین فرمان، نصب‌های قبلی را به نسخهٔ شاخهٔ پیش‌فرض می‌آورد و تنظیمات، دیتابیس و کلید را نگه می‌دارد.
 
 ### مدیریت نصب
 
@@ -32,8 +23,6 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Parsakhanmohamadi/vpn-panel-
 به‌روزرسانی ابتدا نسخهٔ جدید را آماده می‌کند و پیش از Migration یا جابه‌جایی نسخه از داده‌ها پشتیبان می‌گیرد. در صورت شکست Migration یا شروع سرویس، نسخه و داده‌های قبلی بازگردانده می‌شوند.
 
 ## اتصال به گروه تلگرامی
-
-اگر ربات از قبل نصب است، برای دریافت این قابلیت فرمان `sudo vpn-panel-manager update feat/panel-tags-and-payments` را اجرا کنید. به‌روزرسانی ساختار دیتابیس را در خود اجرا می‌کند.
 
 در سوپرگروه قابلیت تاپیک‌ها را فعال کنید. ربات را با مجوز **مدیریت تاپیک‌ها** مدیر کنید. حسابی که گروه را وصل می‌کند باید هم مدیر گروه و هم کاربر مجاز ربات باشد. در پیام خصوصی ربات، «اتصال به گروه تلگرامی» را انتخاب و شناسهٔ عددی سوپرگروه با پیشوند `-100` را وارد کنید.
 
