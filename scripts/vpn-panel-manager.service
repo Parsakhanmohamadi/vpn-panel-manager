@@ -1,0 +1,28 @@
+[Unit]
+Description=VPN Panel Manager private Telegram bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=vpn-panel-manager
+Group=vpn-panel-manager
+WorkingDirectory=/opt/vpn-panel-manager/current
+EnvironmentFile=/etc/vpn-panel-manager/runtime.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/env VPN_PANEL_DATABASE_PATH=/var/lib/vpn-panel-manager/data/vpn-panel-manager.sqlite3 VPN_PANEL_ENCRYPTION_KEY_FILE=/var/lib/vpn-panel-manager/secrets/panel.key /opt/vpn-panel-manager/current/.venv/bin/python -m app.main --run
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/vpn-panel-manager/data
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target
