@@ -4,15 +4,24 @@
 
 ## نصب روی سرور با یک دستور
 
-برای نصب، همین یک فرمان را روی Ubuntu 22.04، Ubuntu 24.04 یا Debian 12 با systemd اجرا کنید. معماری‌های amd64 و arm64 پشتیبانی می‌شوند. فرمان در صورت نیاز Git را نصب می‌کند، کد را می‌گیرد و اسکریپت نصب را اجرا می‌کند.
+برای نصب، همین یک فرمان را روی Ubuntu 22.04، Ubuntu 24.04 یا Debian 12 با systemd اجرا کنید. معماری‌های amd64 و arm64 پشتیبانی می‌شوند. فرمان را در Bash روی سروری که `curl` دارد اجرا کنید. نصب‌کننده در صورت نیاز Git را نصب می‌کند و بقیهٔ مراحل را انجام می‌دهد.
 
 ```bash
-bash -c 'if (( EUID )); then exec sudo bash -c "$1"; else exec bash -c "$1"; fi' _ 'set -e; if ! command -v git >/dev/null || [ ! -r /etc/ssl/certs/ca-certificates.crt ]; then apt-get update; apt-get install -y --no-install-recommends git ca-certificates; fi; d=$(mktemp -d); trap "rm -rf -- \"$d\"" EXIT; git clone --depth 1 --branch feat/phase-13-install-and-management https://github.com/Parsakhanmohamadi/vpn-panel-manager.git "$d"; bash "$d/install.sh"'
+bash <(curl -fsSL -u Parsakhanmohamadi -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/Parsakhanmohamadi/vpn-panel-manager/contents/install.sh?ref=feat%2Ftelegram-group-reports' || printf '\nexit 1\n')
 ```
 
-ریپو خصوصی است. اگر Git روی سرور از قبل دسترسی نداشته باشد، همان فرمان نام کاربری GitHub و توکن دارای مجوز خواندن را می‌پرسد. نصب‌کننده هنگام نصب اول توکن تلگرام و آیدی‌های مجاز را می‌پرسد و Python 3.12، محیط مجازی، وابستگی‌های قفل‌شده، کلید رمزنگاری، Migration و سرویس `vpn-panel-manager.service` را آماده می‌کند. سرویس با حساب غیر Root اجرا و برای شروع پس از راه‌اندازی سرور فعال می‌شود.
+ریپو در دورهٔ توسعه خصوصی است. توکن GitHub با دسترسی خواندن محتوای ریپو را در اعلان رمز `curl` وارد کنید. اگر Git در حساب Root اعتبارنامهٔ معتبر نداشته باشد، هنگام دریافت کد نام کاربری و توکن را هم می‌پرسد. نصب‌کننده هنگام نصب اول توکن تلگرام و آیدی‌های مجاز را می‌پرسد و Python 3.12، محیط مجازی، وابستگی‌های قفل‌شده، کلید رمزنگاری، Migration و سرویس `vpn-panel-manager.service` را آماده می‌کند. سرویس با حساب غیر Root اجرا و برای شروع پس از راه‌اندازی سرور فعال می‌شود.
 
-[راهنمای مدیریت سرویس و پشتیبان‌گیری](https://github.com/Parsakhanmohamadi/vpn-panel-manager/blob/feat/phase-13-install-and-management/README.md#مدیریت-نصب)
+<details>
+<summary>فرمان کوتاه برای زمانی که ریپو عمومی شود</summary>
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Parsakhanmohamadi/vpn-panel-manager/refs/heads/feat/telegram-group-reports/install.sh)
+```
+
+</details>
+
+[راهنمای مدیریت سرویس و پشتیبان‌گیری](https://github.com/Parsakhanmohamadi/vpn-panel-manager/blob/feat/telegram-group-reports/README.md#مدیریت-نصب)
 
 <details>
 <summary>راهنمای توسعه و اجرای آزمایشی ربات</summary>
