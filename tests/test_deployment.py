@@ -283,3 +283,39 @@ def test_unit_uses_nonroot_service_and_separate_persistent_paths():
     assert service["ReadWritePaths"] == "/var/lib/vpn-panel-manager/data"
     assert "/opt/vpn-panel-manager/current/.venv/bin/python -m app.main --run" in service["ExecStart"]
     assert unit["Install"]["WantedBy"] == "multi-user.target"
+
+
+@pytest.mark.parametrize("shallow", [True, False])
+def test_installer_copies_checkout_commit_into_local_store(tmp_path, shallow):
+    def git(*args):
+        return subprocess.run(
+            ["git", *map(str, args)], check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    upstream = tmp_path / "upstream"
+    checkout = tmp_path / "deployment checkout"
+    store = tmp_path / "source.git"
+    git("init", "--initial-branch=main", upstream)
+    (upstream / "example").write_text("first version\n")
+    git("-C", upstream, "add", "example")
+    identity = ["-C", upstream, "-c", "user.name=Test", "-c", "user.email=test@example.com"]
+    git(*identity, "commit", "-m", "first version")
+    (upstream / "example").write_text("second version\n")
+    git(*identity, "commit", "-am", "second version")
+
+    depth = ["--depth=1"] if shallow else []
+    git("clone", *depth, upstream.as_uri(), checkout)
+    expected = git("-C", checkout, "rev-parse", "HEAD")
+    assert git("-C", checkout, "rev-parse", "--is-shallow-repository") == str(shallow).lower()
+    git("init", "--bare", store)
+    result = subprocess.run(
+        ["bash", "-ec", 'source "$1"; fetch_install_commit "$2" "$3"', "_", str(DEPLOY), str(checkout), str(store)],
+        check=True, capture_output=True, text=True,
+    )
+    assert result.stdout.strip() == expected
+    assert git(f"--git-dir={store}", "show", f"{expected}:example") == "second version"
+
+    (upstream / "example").write_text("next update\n")
+    git(*identity, "commit", "-am", "next update")
+    git(f"--git-dir={store}", "fetch", "--no-tags", upstream, "refs/heads/main")
+    assert git(f"--git-dir={store}", "show", "FETCH_HEAD:example") == "next update"
