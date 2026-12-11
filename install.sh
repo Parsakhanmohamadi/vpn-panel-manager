@@ -2,6 +2,35 @@
 set +x
 set -Eeuo pipefail
 
+# Process substitution passes a file descriptor, so there is no checkout next to this script.
+if [[ "${BASH_SOURCE[0]}" == /dev/fd/* || "${BASH_SOURCE[0]}" == /proc/self/fd/* ]]; then
+    bootstrap_checkout() (
+        umask 077
+        if ! command -v git >/dev/null || [[ ! -r /etc/ssl/certs/ca-certificates.crt ]]; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates
+        fi
+
+        checkout=$(mktemp -d)
+        trap 'rm -rf -- "$checkout"' EXIT
+        git clone --depth 1 --branch feat/telegram-group-reports \
+            https://github.com/Parsakhanmohamadi/vpn-panel-manager.git "$checkout"
+        bash "$checkout/install.sh"
+    )
+
+    if (( $# != 0 )); then
+        printf '%s\n' 'فرمان نصب آنلاین آرگومان نمی‌گیرد.' >&2
+        exit 2
+    fi
+    if (( EUID != 0 )); then
+        # sudo closes the descriptor; pass the loaded bootstrap function instead.
+        sudo -- bash -Eeuo pipefail -c "$(declare -f bootstrap_checkout)"$'\n''bootstrap_checkout'
+    else
+        bootstrap_checkout
+    fi
+    exit 0
+fi
+
 SOURCE_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=scripts/deploy.sh
 source "$SOURCE_ROOT/scripts/deploy.sh"

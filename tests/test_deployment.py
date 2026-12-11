@@ -209,12 +209,15 @@ if check_platform ubuntu 20.04 amd64 || check_platform debian 12 i386; then exit
     subprocess.run(["bash", "-n", str(DEPLOY)], check=True)
 
 
-def test_readme_install_command_bootstraps_git_and_runs_the_installer_in_one_command(tmp_path):
-    import shlex
-
-    command = next(line for line in (ROOT / "README.md").read_text().splitlines() if line.startswith("bash -c "))
-    parts = shlex.split(command)
-    assert parts[:2] == ["bash", "-c"]
+@pytest.mark.parametrize(
+    ("download_host", "curl_status"),
+    [("api.github.com", 0), ("raw.githubusercontent.com", 0), ("api.github.com", 22)],
+)
+def test_readme_install_command_bootstraps_git_and_runs_the_installer_in_one_command(tmp_path, download_host, curl_status):
+    command = next(
+        line for line in (ROOT / "README.md").read_text().splitlines()
+        if line.startswith("bash <(curl ") and download_host in line
+    )
     commands = tmp_path / "commands"
     commands.mkdir()
     for executable in ("bash", "mktemp", "rm"):
@@ -224,7 +227,12 @@ def test_readme_install_command_bootstraps_git_and_runs_the_installer_in_one_com
         path.write_text("#!/bin/bash\nset -eu\n" + code)
         path.chmod(0o755)
 
-    stub(commands / "sudo", 'exec "$@"\n')
+    stub(commands / "sudo", '[[ "$1" == -- ]]\nshift\nexec "$@"\n')
+    stub(commands / "curl", """
+printf 'curl %s\\n' "$*" >>"$COMMAND_LOG"
+if [[ "$CURL_STATUS" != 0 ]]; then exit "$CURL_STATUS"; fi
+/usr/bin/cat "$INSTALL_SOURCE"
+""")
     git = tmp_path / "git-stub"
     stub(git, """
 printf 'git %s\\n' "$*" >>"$COMMAND_LOG"
@@ -240,13 +248,20 @@ if [[ "$1" == install ]]; then /usr/bin/cp "$GIT_STUB" "$MOCK_BIN/git"; fi
     path_log = tmp_path / "checkout.log"
     env = os.environ | {
         "PATH": str(commands), "COMMAND_LOG": str(log), "CHECKOUT_LOG": str(path_log),
-        "GIT_STUB": str(git), "MOCK_BIN": str(commands),
+        "GIT_STUB": str(git), "MOCK_BIN": str(commands), "INSTALL_SOURCE": str(ROOT / "install.sh"),
+        "CURL_STATUS": str(curl_status),
     }
-    subprocess.run(parts, env=env, check=True, capture_output=True)
+    run = subprocess.run(["bash", "-c", command], cwd=tmp_path, env=env, capture_output=True, text=True)
     lines = log.read_text().splitlines()
-    assert lines[:2] == ["apt-get update", "apt-get install -y --no-install-recommends git ca-certificates"]
-    assert lines[2].startswith("git clone --depth 1 --branch feat/telegram-group-reports ")
-    assert lines[3] == "installer ran"
+    assert download_host in lines[0]
+    if curl_status:
+        assert run.returncode != 0 and len(lines) == 1
+        assert not path_log.exists()
+        return
+    assert run.returncode == 0, run.stderr
+    assert lines[1:3] == ["apt-get update", "apt-get install -y --no-install-recommends git ca-certificates"]
+    assert lines[3].startswith("git clone --depth 1 --branch feat/telegram-group-reports ")
+    assert lines[4] == "installer ran"
     assert not Path(path_log.read_text().strip()).exists()
 
 
