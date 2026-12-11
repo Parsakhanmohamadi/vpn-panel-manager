@@ -280,3 +280,29 @@ async def test_cookie_recovery_stops_when_renewed_session_is_also_rejected():
         with pytest.raises(AuthenticationFailed):
             await panel.get_outbound_traffic()
     assert upstream.calls == [CSRF, PROBE, LOGIN, STATUS, TRAFFIC, CSRF, PROBE, LOGIN, STATUS, TRAFFIC]
+
+
+@pytest.mark.asyncio
+async def test_payment_uses_authenticated_csrf_and_never_retries_an_ambiguous_reset():
+    upstream = CookieFixture()
+    resets = []
+
+    def respond(request):
+        path = path_of(request)
+        if path == f"{ROOT}panel/api/server/getDb":
+            assert request.headers["cookie"] == f"3x-ui={upstream.active_session}"
+            raw = b"PGDMP" + bytes(100)
+            return httpx.Response(200, content=raw, headers={"content-type": "application/octet-stream"})
+        if path == f"{ROOT}panel/api/xray/resetOutboundsTraffic":
+            assert request.method == "POST"
+            assert request.headers["x-csrf-token"] == upstream.csrf_token
+            resets.append(parse_qs(request.content.decode()))
+            return httpx.Response(401)
+        return upstream(request)
+
+    async with cookie_adapter(respond) as panel:
+        assert (await panel.download_backup())[1] == "dump"
+        with pytest.raises(AuthenticationFailed):
+            await panel.reset_payment_counter("proxy")
+    assert resets == [{"tag": ["proxy"]}]
+    assert upstream.login_count == 1

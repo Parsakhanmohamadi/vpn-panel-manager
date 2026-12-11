@@ -84,6 +84,7 @@ class SanaeiAdapter(BasePanelAdapter):
         self._authenticated = False
         self._status_route_verified = False
         self._password_rejected = False
+        self._payment_headers: dict[str, str] = {}
         self._client = PanelHTTPClient(
             base_url,
             timeout=timeout,
@@ -241,6 +242,30 @@ class SanaeiAdapter(BasePanelAdapter):
 
     async def get_outbounds(self) -> tuple[str, ...]:
         return tuple(sample.tag for sample in await self.get_outbound_traffic())
+
+    async def download_backup(self) -> tuple[bytes, str]:
+        async with self._lock:
+            if not self._authenticated:
+                await self._login(None)
+            data = await self._client.download_panel_file("panel/api/server/getDb", max_bytes=45 * 1024 * 1024)
+        if len(data) >= 100 and data.startswith(b"SQLite format 3\x00"):
+            return data, "db"
+        if len(data) >= 25 and data.startswith(b"PGDMP"):
+            return data, "dump"
+        raise PanelProtocolError("قالب فایل پشتیبان ثنایی معتبر نیست.")
+
+    async def reset_payment_counter(self, identifier: str) -> None:
+        if not identifier.strip() or identifier == "-alltags-":
+            raise ValueError("فقط شناسهٔ یک خروجی مشخص قابل ریست است.")
+        async with self._lock:
+            if not self._authenticated:
+                await self._login(None)
+            path = self.traffic_path.removesuffix("getOutboundsTraffic") + "resetOutboundsTraffic"
+            result = await self._read_json(
+                "POST", path, form={"tag": identifier}, headers=self._payment_headers, protected=True,
+            )
+            if not result["success"]:
+                raise PanelProtocolError("پنل صفرسازی خروجی را تأیید نکرد.")
 
     async def close(self) -> None:
         await self._client.aclose()

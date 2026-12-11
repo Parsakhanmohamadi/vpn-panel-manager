@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.database.models import Panel, Tariff
 from app.database.repositories.panels import TARIFF_NAMES, PanelRepository
 from app.services.panel_manager import PanelChanged, PanelManager
-from app.services.traffic_service import BYTES_PER_GB
+from app.services.traffic_service import BYTES_PER_GB, AdminUsage, OutboundReport
 
 
 @dataclass(frozen=True)
@@ -30,12 +30,15 @@ class PanelConsumption:
     used_bytes: int | None
     complete: bool
     unavailable_reason: str | None = None
+    counters: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
 class PricingInput:
     readings: tuple[PanelConsumption, ...]
     measured_at: datetime
+    tag_id: int | None = None
+    tag_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,14 @@ class TariffCosts:
     @property
     def incomplete(self) -> bool:
         return any(line.amount is None or not line.reading.complete for line in self.lines)
+
+
+def traffic_counters(usage: OutboundReport | AdminUsage | None) -> dict[str, int]:
+    if isinstance(usage, OutboundReport):
+        return {sample.tag: sample.total_bytes for sample in usage.samples}
+    if isinstance(usage, AdminUsage):
+        return {str(sample.admin.id): sample.used_bytes for sample in usage.samples if sample.used_bytes is not None}
+    return {}
 
 
 def parse_tariff_price(text: str) -> int:

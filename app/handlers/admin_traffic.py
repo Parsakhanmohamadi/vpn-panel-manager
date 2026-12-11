@@ -15,8 +15,9 @@ from app.handlers.pricing import start_cost_report
 from app.handlers.traffic_ui import ADMIN_SCOPE_TEXT, page_buttons, source_label, source_page_index, source_page_slice
 from app.keyboards.panels import action, menu
 from app.panels.base import PanelError
+from app.services.group_reports import GroupReports
 from app.services.panel_manager import PanelChanged, PanelManager
-from app.services.pricing import PanelConsumption, PricingInput
+from app.services.pricing import PanelConsumption, PricingInput, traffic_counters
 from app.services.traffic_service import AdminSnapshot, AdminUsage, TrafficService, format_bytes
 
 
@@ -117,6 +118,7 @@ async def _read_directory(message: Message, state: FSMContext, flow: AdminFlow, 
         await _panel_changed(message, state, flow)
         return
     except PanelError as exc:
+        await service.panels.report_error(f"پنل {flow.panel.id} — دریافت آمار یا فهرست منابع ناموفق بود.")
         flow.view = "directory_error"
         await _show(message, state, flow, str(exc), [flow.button("🔄 تلاش دوباره", "directory")])
         return
@@ -176,7 +178,8 @@ async def _open_cost(
     assert flow.report is not None
     report = flow.report
     measured_at = max((sample.retrieved_at for sample in report.samples), default=datetime.now(UTC))
-    reading = PanelConsumption(flow.panel, report.total_bytes, not report.unavailable and report.total_bytes is not None)
+    reading = PanelConsumption(flow.panel, report.total_bytes, not report.unavailable and report.total_bytes is not None,
+                               counters=traffic_counters(report))
     flow.view = "report"
     flow.open_cost_on_report = False
     await state.set_data({"admin_flow": flow})
@@ -198,6 +201,7 @@ async def _read_usage(
     except PanelChanged:
         await _panel_changed(message, state, flow)
     except PanelError as exc:
+        await service.panels.report_error(f"پنل {flow.panel.id} — دریافت آمار یا فهرست منابع ناموفق بود.")
         flow.view = "report_error"
         await _show(message, state, flow, str(exc), [flow.button("🔄 تلاش دوباره", "refresh")],
                     [flow.button("↩️ بازگشت به انتخاب", "directory")])
@@ -221,6 +225,7 @@ def make_admin_traffic_router(*, timezone: ZoneInfo) -> Router:
     @router.callback_query(AdminAction.filter())
     async def admin_action(
         callback: CallbackQuery, callback_data: AdminAction, state: FSMContext, panel_manager: PanelManager,
+        group_reports: GroupReports,
     ) -> None:
         flow = (await state.get_data()).get("admin_flow")
         if not isinstance(flow, AdminFlow) or callback_data.nonce != flow.nonce:
@@ -271,6 +276,7 @@ def make_admin_traffic_router(*, timezone: ZoneInfo) -> Router:
             except PanelError as exc:
                 await _show_selection(message, state, flow, notice=str(exc))
             else:
+                await group_reports.audit(callback.from_user.id, "پیش‌فرض مدیران را تغییر داد", flow.panel.id)
                 flow.panel = flow.snapshot.panel
                 flow.nonce = secrets.token_hex(5)
                 await _show_selection(message, state, flow, notice="پیش‌فرض این پنل به‌روز شد.")

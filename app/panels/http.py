@@ -62,6 +62,23 @@ class PanelHTTPClient(httpx.AsyncClient):
             raise PanelUnavailable("پنل فعلاً در دسترس نیست.")
         return response
 
+    async def download_panel_file(self, path: str, *, max_bytes: int) -> bytes:
+        url = self.panel_url.copy_with(raw_path=self._panel_path + path.encode("ascii"))
+        try:
+            async with self.stream("GET", url, headers={"Accept": "application/octet-stream"}) as response:
+                if response.status_code != 200 or response.headers.get("content-type", "").split(";")[0] != "application/octet-stream":
+                    raise PanelProtocolError("پنل فایل پشتیبان معتبر تحویل نداد.")
+                data = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=65536):
+                    if len(data) + len(chunk) > max_bytes:
+                        raise PanelProtocolError("فایل پشتیبان از اندازهٔ مجاز ارسال بیشتر است.")
+                    data.extend(chunk)
+                return bytes(data)
+        except httpx.TimeoutException:
+            raise PanelTimeout("دریافت پشتیبان پنل در مهلت مقرر انجام نشد.") from None
+        except (httpx.NetworkError, httpx.RemoteProtocolError, httpx.DecodingError):
+            raise PanelUnavailable("دریافت پشتیبان پنل ممکن نشد.") from None
+
     @staticmethod
     def read_json(response: httpx.Response) -> object:
         try:

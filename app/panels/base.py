@@ -121,6 +121,12 @@ class BasePanelAdapter(ABC):
     async def health_check(self) -> PanelHealth:
         raise NotImplementedError
 
+    async def download_backup(self) -> tuple[bytes, str]:
+        raise UnsupportedCapability("دانلود پشتیبان برای این پنل در دسترس نیست.")
+
+    async def reset_payment_counter(self, identifier: str) -> None:
+        raise UnsupportedCapability("صفرسازی شمارنده برای این پنل در دسترس نیست.")
+
     async def get_server_stats(self) -> ServerStats:
         raise UnsupportedCapability("آمار سرور در دسترس نیست.")
 

@@ -66,6 +66,7 @@ class Sanaei342Adapter(SanaeiAdapter):
         ):
             raise PanelProtocolError("توکن CSRF یا نشست اولیهٔ پنل معتبر نیست.")
         await self._login_with_password(two_factor_code, headers={"X-CSRF-Token": token})
+        self._payment_headers = {"X-CSRF-Token": token}
 
     async def _read_object(self, path: str) -> object:
         if not self.can_refresh_session:

@@ -117,3 +117,13 @@ Job داخلی `QueryStats` را با `Reset_: false` فراخوانی می‌ک
 - منبع، زمان خواندن و معنای دوره را نشان بده. مجموع شمارنده‌هایی با دوره‌های متفاوت یا نامشخص باید با توضیح محدودیت همراه باشد. عدد ناقص فقط مجموع داده‌های معتبر است.
 - HTTPS با راستی‌آزمایی گواهی و امکان CA سفارشی، حفظ Base Path، Redirect تحت کنترل، اعتبارسنجی مقصد و کنترل DNS و IP برای جلوگیری از SSRF. دسترسی Private IP فقط با تنظیم محدود و صریح. اطلاعات ورود و نشست در پیام خطا و لاگ نباشند.
 - در مراحل Adapter برای پاسخ معتبر، نبود آمار، نشست منقضی و مجوز محدود نمونه‌های Mock بر اساس همین مدل‌ها تهیه شوند. تأیید نهایی سازگاری به اجرای تست یکپارچه روی همان تگ نیاز دارد.
+
+## پشتیبان و صفرسازی برای پرداخت
+
+| نسخه | عملیات تأییدشده در سورس |
+| --- | --- |
+| ثنایی ۲.۹.۴ | `GET /panel/api/server/getDb` فایل SQLite را می‌دهد. `POST /panel/xray/resetOutboundsTraffic` با فیلد فرم `tag` فقط همان خروجی را صفر می‌کند. [پشتیبان](https://github.com/MHSanaei/3x-ui/blob/50603fd43005e45f0cf56585f67708b9c5fb050c/web/controller/server.go) · [ریست](https://github.com/MHSanaei/3x-ui/blob/50603fd43005e45f0cf56585f67708b9c5fb050c/web/service/outbound.go) |
+| ثنایی ۳.۴.۲ | `GET /panel/api/server/getDb` فایل اصلی SQLite یا آرشیو PostgreSQL با امضای `PGDMP` برمی‌گرداند. `POST /panel/api/xray/resetOutboundsTraffic` همان فیلد فرم نسخهٔ ۲ را می‌پذیرد. در هر دو نسخه از مقدار ویژهٔ `-alltags-` استفاده نمی‌شود. [کنترلر پشتیبان](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/internal/web/controller/server.go) · [ریست](https://github.com/MHSanaei/3x-ui/blob/f3a57d4c57fbcae94414138de42b7ef11dc513c8/internal/web/controller/xray_setting.go) |
+| پاسارگارد ۵.۶.۰ | `POST /api/admin/by-id/{admin_id}/reset` با مجوز `admins.reset_usage` تنها مصرف جاری ادمینِ دارای همان شناسه را ریست می‌کند. پنل می‌تواند ادمین محدودشده بر اثر مصرف را دوباره فعال کند. [مسیر](https://github.com/PasarGuard/panel/blob/2b75db15cb0019a00252c59f9d1c34e6082a121f/app/routers/admin.py) · [رفتار شمارنده و وضعیت](https://github.com/PasarGuard/panel/blob/2b75db15cb0019a00252c59f9d1c34e6082a121f/app/db/crud/admin.py) |
+
+ریست فقط در گردش پرداخت تأییدشده انجام می‌شود. هیچ درخواست تغییردهنده‌ای خودکار دوباره ارسال نمی‌شود. بین خواندن شمارنده و صفرسازی، API شرط اتمیک برای مقدار قبلی ندارد.

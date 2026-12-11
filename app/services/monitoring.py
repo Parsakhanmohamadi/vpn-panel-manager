@@ -63,12 +63,12 @@ class MonitorService:
 
     async def _probe(self, snapshot: EditSnapshot) -> ConnectionCheck:
         adapter = await self._client(snapshot)
-        result = await self.panels.check(snapshot.data.connection, adapter=adapter)
+        result = await self.panels.check(snapshot.data.connection, adapter=adapter, panel_id=snapshot.panel.id)
         for delay in _RETRY_DELAYS:
             if result.status not in _TRANSIENT:
                 break
             await asyncio.sleep(delay)
-            result = await self.panels.check(snapshot.data.connection, adapter=adapter)
+            result = await self.panels.check(snapshot.data.connection, adapter=adapter, panel_id=snapshot.panel.id)
         return result
 
     @staticmethod
@@ -122,6 +122,7 @@ class MonitorService:
             return
         except (CredentialProtectionError, SQLAlchemyError):
             logger.warning("Unable to record a panel monitoring observation")
+            await self.panels.report_error(f"پنل {panel.id} — ذخیرهٔ نتیجهٔ پایش ناموفق بود.")
             return
         if notifications and transition is not None:
             await self.notify(transition)
@@ -146,6 +147,7 @@ class MonitorService:
                 delay = (await self.settings.get()).interval
             except SQLAlchemyError:
                 logger.warning("Unable to run the panel monitoring cycle")
+                await self.panels.report_error("اجرای چرخهٔ پایش وضعیت پنل‌ها ناموفق بود.")
                 delay = self.settings.defaults.monitoring_interval
             try:
                 await asyncio.wait_for(self.settings.interval_changed.wait(), timeout=delay)

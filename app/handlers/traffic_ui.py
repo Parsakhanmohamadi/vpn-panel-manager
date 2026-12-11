@@ -72,6 +72,7 @@ async def show_traffic_modes(message: Message, *, for_cost: bool = False) -> Non
             [action(f"{prefix} یک پنل", f"{operation}_page")],
             [action(f"{prefix} چند پنل", f"{operation}_multi")],
             [action(f"{prefix} تمام پنل‌ها", f"{operation}_all")],
+            *([[action("محاسبه هزینه بر اساس تگ", "cost_tags")]] if for_cost else []),
             [action("↩️ منوی اصلی", "home")],
         ),
         screen=message.message_id,

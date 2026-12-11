@@ -1,0 +1,330 @@
+import asyncio
+import logging
+from datetime import UTC, datetime, timedelta
+from time import monotonic
+from zoneinfo import ZoneInfo
+
+from aiogram import Bot
+from aiogram.enums import ChatMemberStatus, ChatType
+from aiogram.exceptions import (
+    TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter,
+    TelegramServerError,
+)
+from aiogram.types import LinkPreviewOptions
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database.models import Payment, TelegramReportGroup, TelegramReportMessage
+from app.services.group_traffic import INTERVAL, collect_samples, daily_cost, daily_volume, interval_bytes, record_interval
+from app.services.panel_manager import PanelManager
+from app.services.pricing import PricingService
+from app.services.traffic_service import format_bytes
+
+TOPICS = {
+    "hourly": "گزارش ساعتی",
+    "daily": "گزارش روزانه",
+    "backup": "بکاپ",
+    "errors": "گزارش خطاها",
+    "changes": "گزارش تغییرات",
+    "finance": "حساب و کتاب",
+    "payments": "پرداختی‌ها",
+}
+REPORT_TIMEZONE = ZoneInfo("Asia/Tehran")
+SAMPLE_GRACE = timedelta(minutes=2)
+PREVIEW = LinkPreviewOptions(is_disabled=True)
+logger = logging.getLogger(__name__)
+
+
+class GroupSetupError(Exception):
+    pass
+
+
+def report_boundary(now: datetime) -> datetime:
+    local = now.astimezone(REPORT_TIMEZONE)
+    return local.replace(hour=(local.hour // 3) * 3, minute=0, second=0, microsecond=0)
+
+
+def enqueue(session: AsyncSession, chat_id: int, topic: str, lines: list[str]) -> None:
+    chunk = ""
+    for line in lines:
+        # Keep each Telegram message below its limit even for non-BMP characters.
+        if len(chunk) + len(line) + 1 > 1900:
+            session.add(TelegramReportMessage(chat_id=chat_id, topic=topic, body=chunk))
+            chunk = lines[0] + "\n"
+        chunk += ("\n" if chunk and not chunk.endswith("\n") else "") + line
+    if chunk:
+        session.add(TelegramReportMessage(chat_id=chat_id, topic=topic, body=chunk))
+
+
+class GroupReports:
+    def __init__(self, panels: PanelManager) -> None:
+        self.panels = panels
+        self.sessions = panels.sessions
+        self._lock = asyncio.Lock()
+        self._generation = 0
+        self._last_errors: dict[str, float] = {}
+
+    async def active_group(self) -> TelegramReportGroup | None:
+        async with self.sessions() as session:
+            return await session.scalar(select(TelegramReportGroup).where(TelegramReportGroup.active.is_(True)))
+
+    @staticmethod
+    async def _authorize(bot: Bot, chat_id: int, actor: int):
+        chat = await bot.get_chat(chat_id)
+        if chat.type != ChatType.SUPERGROUP or not chat.is_forum:
+            raise GroupSetupError("گروه باید سوپرگروه باشد و قابلیت تاپیک در آن فعال باشد.")
+        membership = await bot.get_chat_member(chat_id, bot.id)
+        if membership.status != ChatMemberStatus.CREATOR and (
+            membership.status != ChatMemberStatus.ADMINISTRATOR or not membership.can_manage_topics
+        ):
+            raise GroupSetupError("ربات را مدیر گروه کن و مجوز مدیریت تاپیک‌ها را به آن بده.")
+        administrator = await bot.get_chat_member(chat_id, actor)
+        if administrator.status not in {ChatMemberStatus.CREATOR, ChatMemberStatus.ADMINISTRATOR}:
+            raise GroupSetupError("حساب تلگرام شما باید مدیر همان گروه باشد.")
+        return chat
+
+    async def connect(self, bot: Bot, chat_id: int, actor: int) -> None:
+        async with self._lock:
+            active = await self.active_group()
+            if active is not None:
+                if active.chat_id == chat_id:
+                    return
+                raise GroupSetupError("ابتدا اتصال گروه فعلی را قطع کنید.")
+            await self._authorize(bot, chat_id, actor)
+            async with self.sessions.begin() as session:
+                group = await session.get(TelegramReportGroup, chat_id)
+                if group is None:
+                    group = TelegramReportGroup(chat_id=chat_id, active=False, topics={}, checkpoint={})
+                    session.add(group)
+            await self._ensure_topics(bot, group)
+            async with self.sessions.begin() as session:
+                group = await session.get(TelegramReportGroup, chat_id)
+                group.active, group.checkpoint = True, {}
+                enqueue(session, chat_id, "changes", [f"مدیر {actor} — گزارش‌های گروه را فعال کرد."])
+            self._generation += 1
+            self._last_errors.clear()
+
+    async def _ensure_topics(self, bot: Bot, group: TelegramReportGroup) -> None:
+        for key, name in TOPICS.items():
+            if key not in group.topics:
+                thread = await bot.create_forum_topic(group.chat_id, name)
+                topics = {**group.topics, key: thread.message_thread_id}
+                async with self.sessions.begin() as session:
+                    saved = await session.get(TelegramReportGroup, group.chat_id)
+                    saved.topics = topics
+                group.topics = topics
+
+    async def payment_destination(self, bot: Bot, actor: int, *, backups: bool) -> TelegramReportGroup:
+        async with self._lock:
+            group = await self.active_group()
+            if group is None:
+                raise GroupSetupError("ابتدا گروه تلگرامی را به ربات وصل کنید.")
+            chat = await self._authorize(bot, group.chat_id, actor)
+            if backups and (getattr(chat, "username", None) or getattr(chat, "active_usernames", None)):
+                raise GroupSetupError("ارسال فایل پشتیبان ثنایی فقط به گروه خصوصی انجام می‌شود.")
+            await self._ensure_topics(bot, group)
+            return group
+
+    async def disconnect(self, bot: Bot, chat_id: int, actor: int) -> bool:
+        async with self._lock:
+            group = await self.active_group()
+            if group is None or group.chat_id != chat_id:
+                return False
+            async with self.sessions.begin() as session:
+                saved = await session.get(TelegramReportGroup, chat_id)
+                saved.active, saved.checkpoint = False, {}
+                await session.execute(update(Payment).where(
+                    Payment.chat_id == chat_id, Payment.status == "pending",
+                ).values(status="expired"))
+                await session.execute(delete(TelegramReportMessage).where(TelegramReportMessage.chat_id == chat_id))
+            self._generation += 1
+            try:
+                await self._send(bot, group, "changes", f"مدیر {actor} — ارسال گزارش به این گروه را قطع کرد.")
+            except TelegramAPIError:
+                logger.warning("Unable to deliver the Telegram group disconnection event")
+            return True
+
+    async def _event(self, topic: str, lines: list[str]) -> bool:
+        async with self._lock, self.sessions.begin() as session:
+            group = await session.scalar(select(TelegramReportGroup).where(TelegramReportGroup.active.is_(True)))
+            if group is None:
+                return False
+            enqueue(session, group.chat_id, topic, lines)
+            return True
+
+    async def audit(self, actor: int, operation: str, panel_id: int | None = None) -> None:
+        target = f" — پنل {panel_id}" if panel_id is not None else ""
+        timestamp = datetime.now(REPORT_TIMEZONE).strftime("%Y-%m-%d %H:%M")
+        try:
+            await self._event("changes", [f"{timestamp} | تهران", f"مدیر {actor} — {operation}{target}"])
+        except SQLAlchemyError:
+            logger.warning("Unable to queue a Telegram audit message")
+
+    async def error(self, description: str, *, deduplicate: bool = True) -> None:
+        now = monotonic()
+        if deduplicate and self._last_errors.get(description, now - 900) > now - 900:
+            return
+        try:
+            time_text = datetime.now(REPORT_TIMEZONE).strftime("%Y-%m-%d %H:%M")
+            queued = await self._event("errors", [f"{time_text} | تهران", description])
+        except SQLAlchemyError:
+            logger.warning("Unable to queue a Telegram error message")
+        else:
+            if queued and deduplicate:
+                self._last_errors = {key: value for key, value in self._last_errors.items() if value > now - 900}
+                if len(self._last_errors) < 512:
+                    self._last_errors[description] = now
+
+    @staticmethod
+    async def _send(bot: Bot, group: TelegramReportGroup, topic: str, body: str) -> None:
+        await bot.send_message(group.chat_id, body, message_thread_id=group.topics[topic], link_preview_options=PREVIEW)
+
+    async def deliver(self, bot: Bot) -> None:
+        generation = self._generation
+        group = await self.active_group()
+        if group is None:
+            return
+        if TOPICS.keys() - group.topics.keys():
+            async with self._lock:
+                current = await self.active_group()
+                if current is None or group.chat_id != current.chat_id or generation != self._generation:
+                    return
+                try:
+                    await self._ensure_topics(bot, current)
+                except TelegramAPIError:
+                    logger.warning("Unable to provision a new Telegram report topic")
+                group = current
+        async with self.sessions() as session:
+            queue = TelegramReportMessage
+            ranks = select(
+                queue.id, func.row_number().over(partition_by=queue.topic, order_by=queue.id).label("rank"),
+            ).where(queue.chat_id == group.chat_id).subquery()
+            messages = list(await session.scalars(
+                select(queue).join(ranks, ranks.c.id == queue.id).where(ranks.c.rank <= 6).order_by(queue.id)
+            ))
+        blocked = set()
+        for item in messages:
+            if item.topic in blocked:
+                continue
+            async with self._lock:
+                if generation != self._generation:
+                    return
+                try:
+                    await self._send(bot, group, item.topic, item.body)
+                except TelegramBadRequest as exc:
+                    if "thread not found" in exc.message.lower():
+                        await self._replace_topic(bot, group, item.topic)
+                    blocked.add(item.topic)
+                    continue
+                except (TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramServerError):
+                    raise
+                except TelegramAPIError:
+                    blocked.add(item.topic)
+                    continue
+                async with self.sessions.begin() as session:
+                    await session.execute(delete(TelegramReportMessage).where(TelegramReportMessage.id == item.id))
+
+    async def _replace_topic(self, bot: Bot, group: TelegramReportGroup, topic: str) -> None:
+        try:
+            thread = await bot.create_forum_topic(group.chat_id, TOPICS[topic])
+        except TelegramRetryAfter:
+            raise
+        except TelegramAPIError:
+            logger.warning("Unable to recreate a missing Telegram report topic")
+        else:
+            group.topics = {**group.topics, topic: thread.message_thread_id}
+            async with self.sessions.begin() as session:
+                saved = await session.get(TelegramReportGroup, group.chat_id)
+                saved.topics = group.topics
+
+    async def sample(self, now: datetime | None = None) -> None:
+        generation = self._generation
+        group = await self.active_group()
+        if group is None:
+            return
+        now = now or datetime.now(UTC)
+        boundary = report_boundary(now)
+        previous = group.checkpoint
+        last = datetime.fromisoformat(previous["boundary"]) if previous else None
+        if last is not None and boundary <= last:
+            return
+        timely = now - boundary <= SAMPLE_GRACE
+        if not timely and last is None:
+            return
+        started = monotonic()
+        samples = await collect_samples(self.panels)
+        timely = timely and now - boundary + timedelta(seconds=monotonic() - started) <= SAMPLE_GRACE
+        snapshots = {sample.key: sample.checkpoint() for sample in samples} if timely else {}
+        daily = {key: dict(row) for key, row in previous.get("daily", {}).items()}
+        old_day = previous.get("day")
+        closing_day = (boundary - timedelta(seconds=1)).date().isoformat()
+        pending: list[tuple[str, list[str]]] = []
+        pricing = PricingService(self.panels)
+
+        async def close_day(day: str) -> None:
+            pending.append(("daily", daily_volume(day, daily)))
+            pending.append(("finance", await daily_cost(day, daily, samples, pricing)))
+
+        if old_day and old_day != closing_day:
+            await close_day(old_day)
+            daily = {}
+        window = [f"گزارش ساعتی | {boundary:%Y-%m-%d %H:%M} | تهران", "مصرف بازهٔ سه‌ساعته"]
+        consecutive = last is not None and boundary - last == INTERVAL
+        for sample in samples:
+            used = None
+            if consecutive and timely:
+                used = interval_bytes(previous["snapshots"].get(sample.key), snapshots[sample.key])
+            record_interval(daily, sample.key, sample.panel.name, used)
+            amount = "ناموجود" if used is None else format_bytes(used)
+            window.append(f"• {sample.panel.name} — {amount}")
+            if sample.issue:
+                pending.append(("errors", [f"{boundary:%Y-%m-%d %H:%M} | تهران", f"{sample.panel.name} — {sample.issue}"]))
+            elif consecutive and timely and used is None and previous["snapshots"].get(sample.key, {}).get("counters"):
+                pending.append(("errors", [
+                    f"{boundary:%Y-%m-%d %H:%M} | تهران",
+                    f"{sample.panel.name} — شمارنده یا مجموعهٔ منابع بین دو نمونه تغییر کرده است.",
+                ]))
+        if not samples:
+            window.append("پنلی برای گزارش وجود ندارد.")
+        if not timely:
+            window.append("نمونه‌برداری این بازه به‌موقع انجام نشد.")
+        pending.append(("hourly", window))
+        if boundary.hour == 0:
+            await close_day(closing_day)
+            daily, closing_day = {}, None
+
+        async with self._lock, self.sessions.begin() as session:
+            current = await session.get(TelegramReportGroup, group.chat_id)
+            if generation != self._generation or current is None or not current.active or current.checkpoint != previous:
+                return
+            current.checkpoint = {
+                "boundary": boundary.isoformat(), "snapshots": snapshots, "daily": daily, "day": closing_day,
+            }
+            for topic, lines in pending:
+                enqueue(session, group.chat_id, topic, lines)
+
+    async def _sample_periodically(self) -> None:
+        while True:
+            try:
+                await self.sample()
+            except Exception:
+                logger.error("Unable to collect scheduled Telegram reports")
+                await self.error("اجرای چرخهٔ جمع‌آوری گزارش‌های گروه ممکن نشد.")
+            await asyncio.sleep(15)
+
+    async def _deliver_periodically(self, bot: Bot) -> None:
+        while True:
+            delay = 15
+            try:
+                await self.deliver(bot)
+            except TelegramRetryAfter as exc:
+                delay = max(delay, exc.retry_after)
+            except (TelegramAPIError, SQLAlchemyError):
+                logger.warning("Unable to deliver queued Telegram group reports")
+            await asyncio.sleep(delay)
+
+    async def run(self, bot: Bot) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(self._sample_periodically())
+            tasks.create_task(self._deliver_periodically(bot))

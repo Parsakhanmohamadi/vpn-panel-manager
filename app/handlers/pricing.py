@@ -4,6 +4,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from aiogram import Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -12,7 +13,9 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from app.handlers.panel_ui import answer_callback, render, time_text
 from app.handlers.traffic_ui import page_buttons, source_page_index, source_page_slice
 from app.keyboards.panels import action, menu
+from app.services.group_reports import GroupReports, GroupSetupError
 from app.services.panel_manager import PanelChanged, PanelManager
+from app.services.payments import PaymentError, PaymentService
 from app.services.pricing import (
     TARIFF_NAMES, CostLine, PricingInput, PricingService, RatedPanel, TariffCosts, TariffProfile,
     active_tariff_numbers, format_tomans, parse_tariff_price, price_report,
@@ -163,6 +166,9 @@ async def _show_quotes(
     navigation = page_buttons(flow.button, "page", flow.page, len(entries))
     if navigation:
         rows.append(navigation)
+    for result in flow.results:
+        if result.total is not None and not result.incomplete and all(line.reading.counters for line in result.lines):
+            rows.append([flow.button(f"ارسال پیش‌فاکتور تعرفهٔ {result.number} به پرداختی‌ها", "payment", result.number)])
     rows.append([flow.button("↩️ انتخاب تعرفه", "rates")])
     await _show_cost(message, state, flow, "\n\n".join(lines), *rows)
 
@@ -218,6 +224,7 @@ def make_pricing_router(*, timezone: ZoneInfo) -> Router:
     @router.callback_query(CostAction.filter())
     async def cost_callback(
         callback: CallbackQuery, callback_data: CostAction, state: FSMContext, panel_manager: PanelManager,
+        payments: PaymentService,
     ) -> None:
         flow = (await state.get_data()).get("cost_flow")
         if not isinstance(flow, CostFlow) or callback_data.nonce != flow.nonce:
@@ -236,6 +243,18 @@ def make_pricing_router(*, timezone: ZoneInfo) -> Router:
                 return
             flow.results = tuple(price_report(flow.panels, number) for number in ((item,) if item else numbers))
             flow.page = 0
+        elif operation == "payment":
+            quote = next((result for result in flow.results if result.number == item), None)
+            if quote is not None:
+                try:
+                    payment_id = await payments.publish(message.bot, callback.from_user.id, flow.pricing_input, quote)
+                except (PaymentError, GroupSetupError) as exc:
+                    await message.answer(str(exc))
+                except TelegramAPIError:
+                    await message.answer("ارسال پیش‌فاکتور به گروه ممکن نشد.")
+                else:
+                    await message.answer(f"پیش‌فاکتور {payment_id} به تاپیک پرداختی‌ها فرستاده شد.")
+            return
         elif operation == "page" and flow.results:
             flow.page = item
         else:
@@ -259,7 +278,9 @@ def make_pricing_router(*, timezone: ZoneInfo) -> Router:
             await _prompt_tariff(message, state, flow)
 
     @router.message(TariffState.editing)
-    async def tariff_message(message: Message, state: FSMContext, panel_manager: PanelManager) -> None:
+    async def tariff_message(
+        message: Message, state: FSMContext, panel_manager: PanelManager, group_reports: GroupReports,
+    ) -> None:
         flow = (await state.get_data()).get("tariff_flow")
         if not isinstance(flow, TariffFlow):
             return
@@ -282,6 +303,8 @@ def make_pricing_router(*, timezone: ZoneInfo) -> Router:
                 menu([action("↩️ مدیریت پنل‌ها", "list")]), screen=flow.screen,
             )
             return
+        field = "نام" if flow.editing == "name" else "قیمت"
+        await group_reports.audit(message.from_user.id, f"{field} تعرفهٔ {flow.slot} را تغییر داد", flow.profile.panel.id)
         await _show_tariffs(message, state, flow, notice="تعرفه ذخیره شد.")
 
     return router

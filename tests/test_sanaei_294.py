@@ -256,3 +256,33 @@ async def test_factory_chooses_only_the_verified_version():
         create_panel_adapter(
             "sanaei", "v3.4.1", "https://panel.example/", SecretStr("user"), SecretStr("secret")
         )
+
+
+@pytest.mark.asyncio
+async def test_payment_uses_native_db_download_and_only_literal_outbound():
+    db = b"SQLite format 3\x00" + bytes(100)
+    resets = []
+
+    def respond(request):
+        path = request.url.raw_path.decode("ascii")
+        if path == PROBE:
+            return reply(False)
+        if path == LOGIN:
+            return reply(headers={"set-cookie": f"3x-ui=auth; Path={ROOT}/"})
+        assert request.headers["cookie"] == "3x-ui=auth"
+        if path == STATUS:
+            return reply(STATUS_OBJECT)
+        if path == f"{ROOT}/panel/api/server/getDb":
+            assert request.method == "GET"
+            return httpx.Response(200, content=db, headers={"content-type": "application/octet-stream"})
+        assert path == f"{ROOT}/panel/xray/resetOutboundsTraffic"
+        assert request.method == "POST"
+        resets.append(parse_qs(request.content.decode()))
+        return reply()
+
+    async with adapter(respond) as panel:
+        assert await panel.download_backup() == (db, "db")
+        with pytest.raises(ValueError):
+            await panel.reset_payment_counter("-alltags-")
+        await panel.reset_payment_counter("proxy")
+    assert resets == [{"tag": ["proxy"]}]

@@ -313,3 +313,26 @@ async def test_repeated_admin_across_pages_is_rejected(monkeypatch):
         with pytest.raises(PanelProtocolError):
             await panel.get_admins()
     assert offsets == ["0", "1"]
+
+
+@pytest.mark.asyncio
+async def test_payment_reset_addresses_exactly_one_admin_id():
+    upstream = PanelFixture()
+    reset_paths = []
+
+    def respond(request):
+        path = path_of(request)
+        if path.endswith("/reset"):
+            assert path == f"{ROOT}api/admin/by-id/2/reset"
+            assert request.method == "POST"
+            assert request.headers["authorization"] == "Bearer example-jwt-1"
+            reset_paths.append(path)
+            return httpx.Response(200, json=admin(2, "alpha", 0, 720))
+        return upstream(request)
+
+    async with adapter(respond) as panel:
+        await panel.authenticate()
+        with pytest.raises(ValueError):
+            await panel.reset_payment_counter("all")
+        await panel.reset_payment_counter("2")
+    assert len(reset_paths) == 1
