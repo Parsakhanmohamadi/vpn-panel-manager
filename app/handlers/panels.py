@@ -9,6 +9,7 @@ from aiogram.types import CallbackQuery, ErrorEvent, InlineKeyboardButton, Messa
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.handlers.admin_traffic import make_admin_traffic_router, start_admin_report
+from app.handlers.group_reports import make_group_router
 from app.handlers.monitoring_settings import make_monitoring_settings_router, show_monitoring_settings
 from app.handlers.multi_panel_traffic import make_multi_panel_router, start_multi_panel_report
 from app.handlers.outbound_traffic import make_outbound_router, start_outbound_report
@@ -18,6 +19,7 @@ from app.handlers.pricing import make_pricing_router, start_tariff_settings
 from app.handlers.traffic_ui import show_traffic_modes, show_traffic_panels
 from app.keyboards.panels import PanelAction, action, main_menu, menu
 from app.panels.base import PanelHealth
+from app.services.group_reports import GroupReports
 from app.services.monitoring_settings import MonitoringSettings
 from app.services.panel_manager import STATUS_TEXT, PanelChanged, PanelManager
 from app.services.security import CredentialProtectionError
@@ -94,7 +96,8 @@ def make_panel_router(*, timezone: ZoneInfo) -> Router:
 
     @router.callback_query(RemovePanel.filter())
     async def confirm_removal(
-        callback: CallbackQuery, callback_data: RemovePanel, state: FSMContext, panel_manager: PanelManager
+        callback: CallbackQuery, callback_data: RemovePanel, state: FSMContext, panel_manager: PanelManager,
+        group_reports: GroupReports,
     ) -> None:
         data = await state.get_data()
         pending = data.get("pending_removal")
@@ -103,6 +106,7 @@ def make_panel_router(*, timezone: ZoneInfo) -> Router:
             return
         message = await answer_callback(callback)
         await panel_manager.delete(pending[2])
+        await group_reports.audit(callback.from_user.id, "پنل را حذف کرد", pending[2].id)
         await state.clear()
         await _show_list(message, panel_manager, 0, timezone, notice="پنل از فهرست محلی ربات حذف شد.")
 
@@ -179,7 +183,9 @@ def make_panel_router(*, timezone: ZoneInfo) -> Router:
                 await show_monitoring_settings(message, monitoring_settings, timezone)
 
     @router.error(ExceptionTypeFilter(PanelChanged, CredentialProtectionError, SQLAlchemyError))
-    async def management_error(event: ErrorEvent, state: FSMContext) -> None:
+    async def management_error(event: ErrorEvent, state: FSMContext, group_reports: GroupReports) -> None:
+        if not isinstance(event.exception, PanelChanged):
+            await group_reports.error("دسترسی به داده‌های محلی پنل ممکن نشد.")
         await state.clear()
         if event.update.callback_query:
             message = event.update.callback_query.message
@@ -192,6 +198,15 @@ def make_panel_router(*, timezone: ZoneInfo) -> Router:
                     if isinstance(event.exception, PanelChanged) else "دسترسی به داده‌های محلی پنل ممکن نشد.")
             await render(message, text, menu([action("↩️ مدیریت پنل‌ها", "list")]), screen=screen)
 
+    @router.error()
+    async def unhandled_update(event: ErrorEvent, group_reports: GroupReports) -> None:
+        await group_reports.error("پردازش یک درخواست در ربات ناموفق بود.")
+        callback = event.update.callback_query
+        message = callback.message if callback else event.update.message
+        if isinstance(message, Message) and message.chat.type == "private":
+            await message.answer("پردازش درخواست ناموفق بود. دوباره تلاش کن.")
+
+    router.include_router(make_group_router())
     router.include_router(make_form_router())
     router.include_router(make_outbound_router(timezone=timezone))
     router.include_router(make_admin_traffic_router(timezone=timezone))

@@ -245,7 +245,7 @@ if [[ "$1" == install ]]; then /usr/bin/cp "$GIT_STUB" "$MOCK_BIN/git"; fi
     subprocess.run(parts, env=env, check=True, capture_output=True)
     lines = log.read_text().splitlines()
     assert lines[:2] == ["apt-get update", "apt-get install -y --no-install-recommends git ca-certificates"]
-    assert lines[2].startswith("git clone --depth 1 --branch feat/phase-13-install-and-management ")
+    assert lines[2].startswith("git clone --depth 1 --branch feat/telegram-group-reports ")
     assert lines[3] == "installer ran"
     assert not Path(path_log.read_text().strip()).exists()
 

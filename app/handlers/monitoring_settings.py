@@ -8,6 +8,7 @@ from aiogram.types import CallbackQuery, Message
 
 from app.handlers.panel_ui import answer_callback, render
 from app.keyboards.panels import PanelAction, action, menu
+from app.services.group_reports import GroupReports
 from app.services.monitoring_settings import MonitoringSettings
 
 
@@ -52,12 +53,14 @@ def make_monitoring_settings_router(*, timezone: ZoneInfo) -> Router:
     ))
     async def setting_action(
         callback: CallbackQuery, callback_data: PanelAction, state: FSMContext,
-        monitoring_settings: MonitoringSettings,
+        monitoring_settings: MonitoringSettings, group_reports: GroupReports,
     ) -> None:
         message = await answer_callback(callback)
         await state.clear()
         if callback_data.action == "monitor_notifications":
             await monitoring_settings.update(notifications_enabled=bool(callback_data.item))
+            setting = "روشن" if callback_data.item else "خاموش"
+            await group_reports.audit(callback.from_user.id, f"هشدارهای پایش را {setting} کرد")
             await show_monitoring_settings(message, monitoring_settings, timezone)
             return
         interval = callback_data.action == "monitor_interval"
@@ -68,7 +71,7 @@ def make_monitoring_settings_router(*, timezone: ZoneInfo) -> Router:
 
     @router.message(MonitorSettingsState.number)
     async def receive_number(
-        message: Message, state: FSMContext, monitoring_settings: MonitoringSettings,
+        message: Message, state: FSMContext, monitoring_settings: MonitoringSettings, group_reports: GroupReports,
     ) -> None:
         pending = (await state.get_data()).get("monitor_number")
         if not isinstance(pending, PendingNumber):
@@ -82,6 +85,8 @@ def make_monitoring_settings_router(*, timezone: ZoneInfo) -> Router:
             await state.update_data(monitor_number=PendingNumber(pending.field, screen))
             return
         await monitoring_settings.update(**{pending.field: int(digits)})
+        field = "فاصلهٔ بررسی" if pending.field == "interval" else "آستانهٔ خطای پایش"
+        await group_reports.audit(message.from_user.id, f"{field} را به {int(digits)} تغییر داد")
         await state.clear()
         await show_monitoring_settings(message, monitoring_settings, timezone, screen=pending.screen)
 

@@ -88,6 +88,7 @@ class MultiPanelTrafficService:
         except TwoFactorRequired as exc:
             return PanelTrafficResult(selection, datetime.now(UTC), error=str(exc), needs_code=True)
         except AuthenticationFailed as exc:
+            await self.traffic.panels.report_error(f"پنل {selection.panel.id} — احراز هویت گزارش ترکیبی ناموفق بود.")
             return PanelTrafficResult(selection, datetime.now(UTC), error=str(exc), needs_code=code is not None)
         except PanelError as exc:
             error = str(exc)
@@ -97,6 +98,7 @@ class MultiPanelTrafficService:
             error = "خواندن اطلاعات محلی این پنل ممکن نشد."
         else:
             return PanelTrafficResult(selection, datetime.now(UTC), usage=usage)
+        await self.traffic.panels.report_error(f"پنل {selection.panel.id} — خواندن آمار در گزارش ترکیبی ناموفق بود.")
         return PanelTrafficResult(selection, datetime.now(UTC), error=error)
 
     async def collect(

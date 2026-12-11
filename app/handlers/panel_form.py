@@ -12,6 +12,7 @@ from app.handlers.panel_ui import answer_callback, delete_secret_message, render
 from app.keyboards.panels import FormAction, action, menu
 from app.panels.base import PanelHealth
 from app.panels.urls import validate_panel_base_url
+from app.services.group_reports import GroupReports
 from app.services.panel_manager import (
     PANEL_KINDS, STATUS_TEXT, Connection, ConnectionCheck, EditSnapshot, PanelChanged, PanelInput, PanelManager,
 )
@@ -218,6 +219,7 @@ def make_form_router() -> Router:
     @router.callback_query(FormAction.filter())
     async def form_callback(
         callback: CallbackQuery, callback_data: FormAction, state: FSMContext, panel_manager: PanelManager,
+        group_reports: GroupReports,
     ) -> None:
         form = (await state.get_data()).get("panel_form")
         if not isinstance(form, PanelForm) or callback_data.nonce != form.nonce:
@@ -229,12 +231,21 @@ def make_form_router() -> Router:
         command, value = callback_data.action, callback_data.value
         if command == "save" and form.step == "confirm":
             try:
-                panel_id = await panel_manager.save(form.draft(), form.check, original=form.original)
+                draft = form.draft()
+                panel_id = await panel_manager.save(draft, form.check, original=form.original)
             except PanelChanged:
                 await state.clear()
                 await render(message, "تنظیمات پنل تغییر کرده است. دوباره از فهرست انتخاب کنید.",
                              menu([action("↩️ مدیریت پنل‌ها", "list")]), screen=form.screen)
                 return
+            operation = "پنل را افزود"
+            if form.original is not None:
+                before = form.original.data
+                fields = [label for label, field in (
+                    ("نام", "name"), ("تنظیمات اتصال", "connection"), ("تعرفه‌ها", "tariffs"),
+                ) if getattr(before, field) != getattr(draft, field)]
+                operation = "پنل را ویرایش کرد" + (f" ({'، '.join(fields)})" if fields else "")
+            await group_reports.audit(callback.from_user.id, operation, panel_id)
             await state.clear()
             await render(message, "✅ پنل ذخیره شد.", menu([action("📋 جزئیات پنل", "detail", panel_id)],
                                                           [action("↩️ مدیریت پنل‌ها", "list")]), screen=form.screen)

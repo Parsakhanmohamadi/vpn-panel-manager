@@ -25,7 +25,7 @@ fi
 lock_deployment
 
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates git python3 python3-venv python3-cryptography util-linux tar gzip
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git python3 python3-venv python3-cryptography util-linux tar gzip tzdata
 if ! id "$SERVICE_USER" >/dev/null 2>&1; then
     useradd --system --user-group --home-dir "$DATA_ROOT" --shell /usr/sbin/nologin "$SERVICE_USER"
 fi

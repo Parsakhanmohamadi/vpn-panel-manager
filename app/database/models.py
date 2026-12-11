@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, LargeBinary, String, UniqueConstraint
+from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, LargeBinary, String, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
 
@@ -114,3 +114,25 @@ class PanelMonitorState(Base):
     consecutive_failures: Mapped[int] = mapped_column(default=0)
     first_failure_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     outage_since: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class TelegramReportGroup(Base):
+    __tablename__ = "telegram_report_groups"
+    __table_args__ = (
+        Index("uq_telegram_report_active", "active", unique=True, sqlite_where=text("active = 1")),
+    )
+
+    chat_id: Mapped[int] = mapped_column(primary_key=True)
+    active: Mapped[bool] = mapped_column(default=False)
+    topics: Mapped[dict] = mapped_column(JSON, default=dict)
+    checkpoint: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class TelegramReportMessage(Base):
+    __tablename__ = "telegram_report_messages"
+    __table_args__ = (Index("ix_telegram_report_messages_chat", "chat_id", "id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    chat_id: Mapped[int] = mapped_column(ForeignKey("telegram_report_groups.chat_id", ondelete="CASCADE"))
+    topic: Mapped[str]
+    body: Mapped[str]

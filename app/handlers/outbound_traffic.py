@@ -15,6 +15,7 @@ from app.handlers.pricing import start_cost_report
 from app.handlers.traffic_ui import page_buttons, source_label, source_page_index, source_page_slice
 from app.keyboards.panels import action, menu
 from app.panels.base import PanelError, TrafficUnavailable, TwoFactorRequired
+from app.services.group_reports import GroupReports
 from app.services.panel_manager import PanelChanged, PanelManager
 from app.services.pricing import PanelConsumption, PricingInput
 from app.services.traffic_service import (
@@ -185,6 +186,7 @@ async def _fetch(
         await _show(message, state, flow, "کد شش‌رقمی فعلی ورود دومرحله‌ای پنل را ارسال کنید.")
         return
     except PanelError as exc:
+        await service.panels.report_error(f"پنل {flow.panel.id} — دریافت آمار یا فهرست منابع ناموفق بود.")
         flow.view = "error"
         await _show(message, state, flow, str(exc), [flow.button("🔄 تلاش دوباره", "refresh")])
         return
@@ -218,6 +220,7 @@ def make_outbound_router(*, timezone: ZoneInfo) -> Router:
     @router.callback_query(OutboundAction.filter())
     async def outbound_action(
         callback: CallbackQuery, callback_data: OutboundAction, state: FSMContext, panel_manager: PanelManager,
+        group_reports: GroupReports,
     ) -> None:
         flow = (await state.get_data()).get("outbound_flow")
         if not isinstance(flow, OutboundFlow) or callback_data.nonce != flow.nonce:
@@ -261,6 +264,7 @@ def make_outbound_router(*, timezone: ZoneInfo) -> Router:
                 except PanelChanged:
                     await _panel_changed(message, state, flow)
                 else:
+                    await group_reports.audit(callback.from_user.id, "پیش‌فرض اوت‌باندها را تغییر داد", flow.panel.id)
                     flow.panel = flow.snapshot.panel
                     await _show_selection(message, state, flow, notice="پیش‌فرض این پنل به‌روز شد.")
                 return

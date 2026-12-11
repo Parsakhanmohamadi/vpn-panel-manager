@@ -1,6 +1,6 @@
 import asyncio
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -88,6 +88,11 @@ class PanelManager:
         self.ca_file = ca_file
         self.adapter_factory = adapter_factory
         self.check_slots = asyncio.Semaphore(concurrency)
+        self.error_reporter: Callable[[str], Awaitable[None]] | None = None
+
+    async def report_error(self, description: str) -> None:
+        if self.error_reporter is not None:
+            await self.error_reporter(description)
 
     async def page(self, page: int, size: int) -> tuple[list[Panel], int, int]:
         async with self.sessions() as session:
@@ -141,6 +146,7 @@ class PanelManager:
         sources: frozenset[tuple[str, str]] = frozenset(),
         code: SecretStr | None = None,
         adapter: BasePanelAdapter | None = None,
+        panel_id: int | None = None,
     ) -> ConnectionCheck:
         status = PanelHealth.UNKNOWN
         error = None
@@ -173,7 +179,11 @@ class PanelManager:
             error = str(exc)
         except (OSError, ValueError):
             error = "آدرس یا تنظیمات امنیتی اتصال معتبر نیست."
-        return ConnectionCheck(connection, status, datetime.now(UTC), error, needs_2fa, valid)
+        checked_at = datetime.now(UTC)
+        if status is not PanelHealth.ONLINE and not needs_2fa:
+            target = f"پنل {panel_id}" if panel_id is not None else "تنظیمات پیشنهادی پنل"
+            await self.report_error(f"{target} — بررسی اتصال: {STATUS_TEXT[status]}")
+        return ConnectionCheck(connection, status, checked_at, error, needs_2fa, valid)
 
     async def save(
         self, draft: PanelInput, check: ConnectionCheck | None, *, original: EditSnapshot | None = None
@@ -224,7 +234,7 @@ class PanelManager:
         original = await self.edit_snapshot(panel_id)
         if expected_connection is not None and original.data.connection != expected_connection:
             raise PanelChanged
-        result = await self.check(original.data.connection, code=code)
+        result = await self.check(original.data.connection, code=code, panel_id=panel_id)
         async with self.sessions.begin() as session:
             changed = await PanelRepository(session, self.cipher).update_check(
                 original.panel, status=result.status.value, checked_at=result.checked_at, error=result.error
@@ -240,6 +250,7 @@ class PanelManager:
             try:
                 return (await self.check_saved(panel.id)).status
             except (PanelChanged, CredentialProtectionError, SQLAlchemyError):
+                await self.report_error(f"پنل {panel.id} — نتیجهٔ تست گروهی اتصال در دسترس نیست.")
                 return PanelHealth.UNKNOWN
 
         return Counter(await asyncio.gather(*(refresh(panel) for panel in panels)))

@@ -12,6 +12,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from app.handlers.panel_ui import answer_callback, render, time_text
 from app.handlers.traffic_ui import page_buttons, source_page_index, source_page_slice
 from app.keyboards.panels import action, menu
+from app.services.group_reports import GroupReports
 from app.services.panel_manager import PanelChanged, PanelManager
 from app.services.pricing import (
     TARIFF_NAMES, CostLine, PricingInput, PricingService, RatedPanel, TariffCosts, TariffProfile,
@@ -259,7 +260,9 @@ def make_pricing_router(*, timezone: ZoneInfo) -> Router:
             await _prompt_tariff(message, state, flow)
 
     @router.message(TariffState.editing)
-    async def tariff_message(message: Message, state: FSMContext, panel_manager: PanelManager) -> None:
+    async def tariff_message(
+        message: Message, state: FSMContext, panel_manager: PanelManager, group_reports: GroupReports,
+    ) -> None:
         flow = (await state.get_data()).get("tariff_flow")
         if not isinstance(flow, TariffFlow):
             return
@@ -282,6 +285,8 @@ def make_pricing_router(*, timezone: ZoneInfo) -> Router:
                 menu([action("↩️ مدیریت پنل‌ها", "list")]), screen=flow.screen,
             )
             return
+        field = "نام" if flow.editing == "name" else "قیمت"
+        await group_reports.audit(message.from_user.id, f"{field} تعرفهٔ {flow.slot} را تغییر داد", flow.profile.panel.id)
         await _show_tariffs(message, state, flow, notice="تعرفه ذخیره شد.")
 
     return router
