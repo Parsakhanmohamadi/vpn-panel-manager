@@ -53,8 +53,10 @@ if [[ ! -d /run/systemd/system ]]; then
     fail 'Installation requires systemd as the active service manager.'
     exit 1
 fi
-lock_deployment
+notice 'Checking the VPN Panel Manager deployment lock...'
+lock_deployment || exit 1
 
+notice 'Installing system packages...'
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git python3 python3-venv python3-cryptography util-linux tar gzip tzdata
 if ! id "$SERVICE_USER" >/dev/null 2>&1; then
@@ -88,6 +90,7 @@ fi
 commit=$(fetch_install_commit "$SOURCE_ROOT" "$SOURCE_REPO")
 branch=$(git -c safe.directory="$SOURCE_ROOT" -C "$SOURCE_ROOT" symbolic-ref --quiet --short HEAD || true)
 
+notice 'Preparing Python and application dependencies...'
 bootstrap_python "$SOURCE_ROOT/scripts/installer-requirements.txt"
 prepare_release "$commit"
 release=$RELEASES/$commit
@@ -106,6 +109,7 @@ fi
 app_command "$release" --init-key
 install -m 0644 "$release/scripts/vpn-panel-manager.service" "$UNIT_PATH"
 systemctl daemon-reload
+notice 'Applying database migrations and starting VPN Panel Manager...'
 apply_with_rollback "$RELEASES/$commit" '' yes
 if [[ -n "$branch" ]]; then
     printf '%s\n' "$branch" > "$BRANCH_FILE"

@@ -1,3 +1,4 @@
+import fcntl
 import io
 import os
 import sqlite3
@@ -362,3 +363,21 @@ deployment_uv pip sync --require-hashes /example/requirements.txt
         "--no-config venv --python /example/python /example/venv",
         "--no-config pip sync --require-hashes /example/requirements.txt",
     ]
+
+def test_contended_deployment_lock_fails_immediately_and_allows_retry(tmp_path):
+    lock = tmp_path / "vpn-panel-manager.lock"
+    operation = tmp_path / "operation-started"
+    command = [
+        "bash", "-ec",
+        'source "$1"; DEPLOYMENT_LOCK=$2; lock_deployment && touch "$3"',
+        "_", str(DEPLOY), str(lock), str(operation),
+    ]
+    with lock.open("w") as existing:
+        fcntl.flock(existing, fcntl.LOCK_EX)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=2)
+        assert result.returncode == 1
+        assert "Another VPN Panel Manager installation or management command is running." in result.stderr
+        assert not operation.exists()
+
+    subprocess.run(command, check=True, timeout=2)
+    assert operation.is_file()
