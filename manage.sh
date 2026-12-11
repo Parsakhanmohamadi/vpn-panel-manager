@@ -98,7 +98,7 @@ if [[ ! -L "$CURRENT" || ! -f "$DATA_TOOL" ]]; then
     exit 1
 fi
 if (( $# )); then
-    lock_deployment
+    lock_deployment || exit 1
     run_command "$@"
     exit
 fi
@@ -111,6 +111,6 @@ while true; do
     [[ "$number" =~ ^([0-9]|1[01])$ ]] || continue
     [[ "$number" != 0 ]] || exit 0
     # Hold the deployment lock only for the selected operation, not while the menu is idle.
-    ( lock_deployment; run_command "${choices[number]}" ) || printf '%s\n' 'The command did not complete.' >&2
+    ( lock_deployment && run_command "${choices[number]}" ) || printf '%s\n' 'The command did not complete.' >&2
     [[ -L "$CURRENT" ]] || exit 0
 done

@@ -3,6 +3,7 @@
 
 SERVICE_USER=vpn-panel-manager
 SERVICE_NAME=vpn-panel-manager.service
+DEPLOYMENT_LOCK=/run/lock/vpn-panel-manager.lock
 INSTALL_ROOT=/opt/vpn-panel-manager
 DATA_ROOT=/var/lib/vpn-panel-manager
 CONFIG_DIR=/etc/vpn-panel-manager
@@ -43,8 +44,16 @@ require_root() {
 }
 
 lock_deployment() {
-    exec 9>/run/lock/vpn-panel-manager.lock
-    flock 9
+    local result
+    exec 9>>"$DEPLOYMENT_LOCK" || { fail "Could not open the deployment lock: $DEPLOYMENT_LOCK"; return 1; }
+    flock --nonblock --conflict-exit-code 75 9 && return 0
+    result=$?
+    exec 9>&-
+    if (( result == 75 )); then
+        fail 'Another VPN Panel Manager installation or management command is running. Finish or cancel it, then retry.'
+    else
+        fail 'Could not acquire the VPN Panel Manager deployment lock.'
+    fi
 }
 
 check_platform() {
