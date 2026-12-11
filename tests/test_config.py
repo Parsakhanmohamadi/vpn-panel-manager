@@ -60,7 +60,7 @@ def test_invalid_settings_are_rejected(monkeypatch, variable, value):
 
 def test_check_succeeds_without_creating_database(capsys):
     assert main(["--check"]) == 0
-    assert capsys.readouterr().out == "تنظیمات محلی معتبر است.\n"
+    assert capsys.readouterr().out == "Local settings are valid.\n"
     assert not Path("data").exists()
 
 

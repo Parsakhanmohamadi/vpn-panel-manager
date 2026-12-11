@@ -36,7 +36,7 @@ fail() {
 
 require_root() {
     if (( EUID != 0 )); then
-        fail 'این فرمان را با sudo اجرا کنید.'
+        fail 'Run this command with sudo.'
         return 1
     fi
     umask 077
@@ -51,16 +51,16 @@ check_platform() {
     local distro_id=$1 version=$2 architecture=$3
     case "$distro_id:$version" in
         ubuntu:22.04|ubuntu:24.04|debian:12) ;;
-        *) fail 'سیستم‌عامل پشتیبانی‌شده Ubuntu 22.04، Ubuntu 24.04 یا Debian 12 است.'; return 1 ;;
+        *) fail 'Supported operating systems: Ubuntu 22.04, Ubuntu 24.04, and Debian 12.'; return 1 ;;
     esac
     case "$architecture" in
         amd64|arm64) ;;
-        *) fail 'معماری نصب باید amd64 یا arm64 باشد.'; return 1 ;;
+        *) fail 'Supported architectures: amd64 and arm64.'; return 1 ;;
     esac
 }
 
 as_service_user() {
-    runuser -u "$SERVICE_USER" -- env -i PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"
+    runuser -u "$SERVICE_USER" -- env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 LANGUAGE=en "$@"
 }
 
 app_command() (
@@ -108,13 +108,13 @@ find_python() {
 
 prepare_release() {
     local commit=$1 release python
-    [[ "$commit" =~ ^[0-9a-f]{40,64}$ ]] || { fail 'شناسهٔ commit معتبر نیست.'; return 1; }
+    [[ "$commit" =~ ^[0-9a-f]{40,64}$ ]] || { fail 'Invalid commit ID.'; return 1; }
     release=$RELEASES/$commit
     if [[ -f "$release/.prepared" ]]; then
         return 0
     fi
     if [[ "$(readlink -f -- "$CURRENT" 2>/dev/null || true)" == "$release" ]]; then
-        fail 'نسخهٔ فعال به‌طور کامل آماده نشده است.'
+        fail 'The active release is not fully prepared.'
         return 1
     fi
     if [[ -e "$release" ]]; then
@@ -226,9 +226,9 @@ apply_with_rollback() {
     if [[ -n "$restore_archive" ]]; then
         # A restore may be needed because the current files are corrupt or absent.
         if [[ -e "$DATABASE" ]] && checkpoint=$(backup_data); then
-            printf 'پشتیبان پیش از بازیابی: %s\n' "$checkpoint"
+            printf 'Backup created before restore: %s\n' "$checkpoint"
         elif raw=$(mktemp -d "$BACKUP_DIR/before-restore.XXXXXXXX") && copy_original_state "$raw"; then
-            printf 'نسخهٔ خام فایل‌های قبلی: %s\n' "$raw"
+            printf 'Copy of the previous data files: %s\n' "$raw"
         else
             if [[ "$was_active" == yes ]]; then start_checked || true; fi
             return 1
@@ -236,11 +236,11 @@ apply_with_rollback() {
     elif [[ -e "$DATABASE" ]]; then
         if ! checkpoint=$(backup_data); then
             if [[ "$was_active" == yes ]]; then
-                start_checked || notice 'سرویس قبلی پس از خطای پشتیبان‌گیری بالا نیامد.'
+                start_checked || notice 'The previous service could not restart after the backup failed.'
             fi
             return 1
         fi
-        printf 'پشتیبان پیش از تغییر: %s\n' "$checkpoint"
+        printf 'Backup created before the change: %s\n' "$checkpoint"
     fi
     if [[ "$should_start" == preserve ]]; then
         should_start=$was_active
@@ -250,12 +250,12 @@ apply_with_rollback() {
         return 0
     fi
 
-    notice 'تغییر ناموفق بود. بازگردانی نسخه و داده‌های قبلی آغاز شد.'
+    notice 'The operation failed. Rolling back to the previous release and data.'
     systemctl stop "$SERVICE_NAME" || return 1
     if [[ -n "$checkpoint" ]]; then
-        restore_files "$checkpoint" || { notice "بازگردانی خودکار انجام نشد. پشتیبان: $checkpoint"; return 1; }
+        restore_files "$checkpoint" || { notice "Automatic rollback failed. Backup: $checkpoint"; return 1; }
     elif [[ -n "$raw" ]]; then
-        restore_original_state "$raw" || { notice "بازگردانی خودکار انجام نشد. نسخهٔ خام: $raw"; return 1; }
+        restore_original_state "$raw" || { notice "Automatic rollback failed. Copy of previous data: $raw"; return 1; }
     fi
     if [[ -n "$old" ]]; then
         activate_link "$old" || return 1
@@ -263,26 +263,26 @@ apply_with_rollback() {
         rm -f -- "$CURRENT" || return 1
     fi
     if [[ "$was_active" == yes && -n "$old" ]]; then
-        start_checked || { fail 'فایل‌های قبلی بازگردانده شدند، اما سرویس بالا نیامد.'; return 1; }
+        start_checked || { fail 'The previous files were restored, but the service could not start.'; return 1; }
     fi
     if [[ -n "$checkpoint" || -n "$raw" ]]; then
-        notice 'داده‌ها و تنظیماتِ پیش از تغییر بازگردانده شدند.'
+        notice 'The previous data and settings were restored.'
     fi
     return 1
 }
 
 confirm_action() {
     local answer
-    read -r -p "$1 برای تأیید yes بنویسید: " answer || return 1
+    read -r -p "$1 Type yes to confirm: " answer || return 1
     [[ "$answer" == yes ]]
 }
 
 prompt_credentials() {
     local token ids
-    printf 'توکن ربات تلگرام را وارد کنید: ' >&2
+    printf 'Enter your Telegram bot token: ' >&2
     read -rs token || return 1
     printf '\n' >&2
-    read -r -p 'آیدی‌های عددی مجاز را با کاما وارد کنید: ' ids || return 1
+    read -r -p 'Authorized Telegram user IDs (comma-separated): ' ids || return 1
     printf '%s\n%s\n' "$token" "$ids" | "$SYSTEM_PYTHON" "$DATA_TOOL" configure "$ENV_FILE" \
         VPN_PANEL_BOT_TOKEN VPN_PANEL_AUTHORIZED_USER_IDS
 }
