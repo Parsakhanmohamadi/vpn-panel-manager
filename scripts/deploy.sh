@@ -71,6 +71,13 @@ app_command() (
         PYTHONDONTWRITEBYTECODE=1 "$release/.venv/bin/python" -m app.main "$@"
 )
 
+fetch_install_commit() {
+    local checkout=$1 store=$2
+    # The online installer clones one commit. Import its shallow boundary into the local store.
+    git -c safe.directory="$checkout" --git-dir="$store" fetch --no-tags --update-shallow -- "$checkout" HEAD || return 1
+    git --git-dir="$store" rev-parse --verify 'FETCH_HEAD^{commit}'
+}
+
 bootstrap_python() {
     local requirements=$1
     if [[ ! -x "$UV" ]]; then

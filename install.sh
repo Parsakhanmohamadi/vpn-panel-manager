@@ -83,8 +83,7 @@ fi
 if ! git --git-dir="$SOURCE_REPO" remote get-url origin >/dev/null 2>&1; then
     git --git-dir="$SOURCE_REPO" remote add origin "$origin"
 fi
-git -c safe.directory="$SOURCE_ROOT" --git-dir="$SOURCE_REPO" fetch --no-tags -- "$SOURCE_ROOT" HEAD
-commit=$(git --git-dir="$SOURCE_REPO" rev-parse --verify 'FETCH_HEAD^{commit}')
+commit=$(fetch_install_commit "$SOURCE_ROOT" "$SOURCE_REPO")
 branch=$(git -c safe.directory="$SOURCE_ROOT" -C "$SOURCE_ROOT" symbolic-ref --quiet --short HEAD || true)
 
 bootstrap_python "$SOURCE_ROOT/scripts/installer-requirements.txt"
