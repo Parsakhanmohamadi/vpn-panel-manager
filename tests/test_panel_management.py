@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 from aiogram import Bot
-from aiogram.methods import DeleteMessage, EditMessageText, SendMessage
+from aiogram.methods import DeleteMessage, EditMessageReplyMarkup, EditMessageText, SendMessage
 from aiogram.types import Message, Update, User
 from pydantic import SecretStr
 from sqlalchemy import select
@@ -105,7 +105,7 @@ class TelegramFixture:
     async def send_request(self, _bot, method, **_kwargs):
         self.events.append(method)
         if isinstance(method, SendMessage):
-            self.screen = 1000 + self.update_id
+            self.screen = 1000 + self.update_id * 100 + 50
             self.last = method
             return Message.model_validate(self.message(self.screen, method.text, sender=self.sender), context={"bot": self.bot})
         if isinstance(method, EditMessageText):
@@ -117,7 +117,7 @@ class TelegramFixture:
         await self.dispatcher.feed_update(self.bot, Update.model_validate({"update_id": self.update_id, **payload}))
 
     async def text(self, value):
-        await self._feed(message=self.message(5000 + self.update_id, value))
+        await self._feed(message=self.message(1000 + (self.update_id + 1) * 100, value))
 
     def button(self, text):
         for row in self.last.reply_markup.inline_keyboard:
@@ -149,7 +149,7 @@ async def telegram(manager, monkeypatch):
 async def test_telegram_add_tests_2fa_then_saves_only_after_confirmation(telegram, manager):
     await telegram.text("/start")
     await telegram.press("➕ افزودن پنل")
-    await telegram.press("ثنایی ۲.۹.۴")
+    await telegram.press("ثنایی نسخهٔ ۲")
     await telegram.text("bad-address")
     assert "آدرس کامل" in telegram.last.text
     await telegram.text("https://two-factor.example/custom/")
@@ -261,7 +261,7 @@ async def test_edit_revalidates_saved_sources_and_conflicting_updates_are_not_ov
 async def test_failed_add_can_be_corrected_and_cancelled_without_creating_a_panel(telegram, manager):
     await telegram.text("/start")
     await telegram.press("➕ افزودن پنل")
-    await telegram.press("ثنایی ۲.۹.۴")
+    await telegram.press("ثنایی نسخهٔ ۲")
     for value in ("https://panel.example/", "example-user", "invalid", "Panel"):
         await telegram.text(value)
     for _ in range(3):
@@ -289,7 +289,7 @@ async def test_manual_check_accepts_interactive_two_factor(telegram, manager):
     await telegram.text("۱۲۳۴۵۶")
     assert "آنلاین" in telegram.last.text
     assert (await manager.panel(panel_id))[0].status == "online"
-    assert isinstance(telegram.events[-2], DeleteMessage)
+    assert any(isinstance(method, DeleteMessage) for method in telegram.events[-3:])
 
 
 def sample(tag, upload, download):
@@ -297,7 +297,7 @@ def sample(tag, upload, download):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("version", "label"), [("2.9.4", "ثنایی ۲.۹.۴"), ("3.4.2", "ثنایی ۳.۴.۲")])
+@pytest.mark.parametrize(("version", "label"), [("2.9.4", "ثنایی نسخهٔ ۲"), ("3.4.2", "ثنایی نسخهٔ ۳")])
 async def test_outbound_report_saves_defaults_and_refresh_keeps_a_partial_selection(
     telegram, manager, monkeypatch, version, label
 ):
@@ -316,7 +316,7 @@ async def test_outbound_report_saves_defaults_and_refresh_keeps_a_partial_select
     await telegram.press("📊 حجم مصرفی")
     await telegram.press("دریافت مصرف یک پنل")
     assert telegram.button(button_label)
-    assert telegram.button("PasarGuard | پاسارگارد ۵.۶.۰")
+    assert telegram.button("PasarGuard | پاسارگارد")
     await telegram.press(button_label)
     assert telegram.button("☑️ proxy") and telegram.button("☑️ idle")
     await telegram.press("☑️ direct")
@@ -472,7 +472,7 @@ async def test_admin_select_all_across_pages_uses_ids_and_stores_defaults(telegr
     await telegram.text("/start")
     await telegram.press("📊 حجم مصرفی")
     await telegram.press("دریافت مصرف یک پنل")
-    await telegram.press("Pasar | پاسارگارد ۵.۶.۰")
+    await telegram.press("Pasar | پاسارگارد")
     assert telegram.button("⬜ admin-1")
     await telegram.press("بعدی ▶️")
     await telegram.press("انتخاب همه")
@@ -539,7 +539,7 @@ async def test_admin_defaults_revalidation_and_direct_report_for_current_account
     await telegram.text("/start")
     await telegram.press("📊 حجم مصرفی")
     await telegram.press("دریافت مصرف یک پنل")
-    await telegram.press("Pasar | پاسارگارد ۵.۶.۰")
+    await telegram.press("Pasar | پاسارگارد")
     assert "فقط حساب جاری" in telegram.last.text
     assert "1 ادمین پیش‌فرض دیگر قابل مشاهده نیست" in telegram.last.text
     assert telegram.button("☑️ current-admin")
@@ -582,7 +582,7 @@ async def test_admin_can_select_only_some_of_the_visible_accounts(telegram, mana
     await telegram.text("/start")
     await telegram.press("📊 حجم مصرفی")
     await telegram.press("دریافت مصرف یک پنل")
-    await telegram.press("Pasar | پاسارگارد ۵.۶.۰")
+    await telegram.press("Pasar | پاسارگارد")
     await telegram.press("⬜ account-1")
     await telegram.press("⬜ account-3")
     await telegram.press("✅ تأیید انتخاب")
@@ -625,8 +625,8 @@ async def test_mixed_report_keeps_independent_choices_and_retries_only_the_faile
     await telegram.text("/start")
     await telegram.press("📊 حجم مصرفی")
     await telegram.press("دریافت مصرف چند پنل")
-    await telegram.press("⬜ Sanaei | ثنایی ۲.۹.۴")
-    await telegram.press("⬜ Pasar | پاسارگارد ۵.۶.۰")
+    await telegram.press("⬜ Sanaei | ثنایی نسخهٔ ۲")
+    await telegram.press("⬜ Pasar | پاسارگارد")
     await telegram.press("✅ تأیید و ادامه")
     await telegram.press("انتخاب خروجی‌ها")
     await telegram.press("⬜ proxy")
@@ -827,7 +827,7 @@ async def test_admin_cost_from_main_menu_uses_decimal_gigabytes(telegram, manage
     await telegram.text("/start")
     await telegram.press("💰 محاسبه هزینه مصرف")
     await telegram.press("محاسبه هزینهٔ یک پنل")
-    await telegram.press("Pasar | پاسارگارد ۵.۶.۰")
+    await telegram.press("Pasar | پاسارگارد")
     await telegram.press("📊 گزارش همین ادمین")
     await telegram.press("تعرفه اول | 1,200 تومان / GB")
     assert "مصرف: 1.07 GB" in telegram.last.text
@@ -1413,3 +1413,36 @@ async def test_payment_deep_link_routes_to_private_confirmation_only_for_creator
     assert telegram.button("تأیید پرداخت و ریست") == f"pay:{payment_id}"
     await telegram.text("/start pay_" + "b" * 24)
     assert "معتبر نیست" in telegram.last.text
+
+
+@pytest.mark.asyncio
+async def test_typed_replies_continue_at_bottom_and_clear_previous_keyboard(telegram):
+    await telegram.text("/start")
+    await telegram.press("➕ افزودن پنل")
+    await telegram.press("ثنایی نسخهٔ ۲")
+    for value in ("https://panel.example/", "admin", "example-password", "Panel name"):
+        previous_screen = telegram.screen
+        previous_event = len(telegram.events)
+        await telegram.text(value)
+        events = telegram.events[previous_event:]
+        assert isinstance(telegram.last, SendMessage)
+        assert telegram.screen > previous_screen
+        cleared = [method.message_id for method in events if isinstance(method, EditMessageReplyMarkup)]
+        assert cleared == [previous_screen]
+
+
+@pytest.mark.asyncio
+async def test_connectivity_errors_only_report_api_incompatibility_for_protocol_failures(manager, monkeypatch):
+    from app.panels.base import PanelProtocolError, PanelTimeout
+
+    connection = draft().connection
+    errors = [PanelProtocolError("unexpected response"), PanelTimeout("timed out"),
+              AuthenticationFailed("wrong password")]
+
+    async def authenticate(*args, **kwargs):
+        raise errors.pop(0)
+
+    monkeypatch.setattr(MockAdapter, "authenticate", authenticate)
+    results = [await manager.check(connection) for _ in range(3)]
+    assert "نسخهٔ انتخاب‌شدهٔ پنل سازگار نیست" in results[0].error
+    assert [result.error for result in results[1:]] == ["timed out", "wrong password"]

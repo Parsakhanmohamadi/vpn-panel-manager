@@ -1,20 +1,19 @@
 import re
 from collections.abc import Sequence
-from dataclasses import replace
 from pathlib import Path
 
 import httpx
 from pydantic import SecretStr
 
-from app.panels.base import PanelProtocolError, ServerStats
+from app.panels.base import PanelProtocolError
 from app.panels.sanaei import SanaeiAdapter
 
-_VERSION = "3.4.2"
 _CSRF_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
 class Sanaei342Adapter(SanaeiAdapter):
     traffic_path = "panel/api/xray/getOutboundsTraffic"
+    legacy_traffic_path = "panel/xray/getOutboundsTraffic"
 
     def __init__(
         self,
@@ -72,9 +71,3 @@ class Sanaei342Adapter(SanaeiAdapter):
         if not self.can_refresh_session:
             self._client.cookies.clear()
         return await super()._read_object(path)
-
-    def _parse_stats(self, value: object) -> ServerStats:
-        if not isinstance(value, dict) or value.get("panelVersion") not in (_VERSION, f"v{_VERSION}"):
-            self._authenticated = False
-            raise PanelProtocolError("نسخهٔ اعلام‌شدهٔ پنل با نسخهٔ انتخاب‌شدهٔ ۳.۴.۲ مطابقت ندارد.")
-        return replace(super()._parse_stats(value), panel_version=_VERSION)

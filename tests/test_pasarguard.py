@@ -277,14 +277,13 @@ async def test_health_classifies_transport_and_invalid_authentication_responses(
 
 
 @pytest.mark.asyncio
-async def test_factory_uses_only_the_researched_pasarguard_release():
+@pytest.mark.parametrize("version", ["auto", "4.0.0", "v5.6.0", "5.5.0"])
+async def test_factory_uses_pasarguard_api_without_requiring_specific_version(version):
     args = ("https://panel.example/", SecretStr("user"), SecretStr("password"))
-    async with create_panel_adapter("pasarguard", "v5.6.0", *args) as panel:
+    async with create_panel_adapter("pasarguard", version, *args) as panel:
         assert isinstance(panel, PasarGuardAdapter)
         with pytest.raises(UnsupportedCapability):
             await panel.get_outbounds()
-    with pytest.raises(UnsupportedCapability):
-        create_panel_adapter("pasarguard", "5.5.0", *args)
 
 
 @pytest.mark.asyncio

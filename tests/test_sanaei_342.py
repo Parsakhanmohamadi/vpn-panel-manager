@@ -193,11 +193,11 @@ async def test_rejected_bearer_never_falls_back_to_login():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("version", [None, "3.4.1", "dev+abcdef0123"])
-async def test_status_rejects_missing_or_mismatched_runtime_version(version):
+async def test_valid_api_is_accepted_with_optional_runtime_version(version):
     upstream = {**STATUS_OBJECT, "panelVersion": version}
     async with bearer_adapter(lambda request: reply(upstream)) as panel:
-        with pytest.raises(PanelProtocolError):
-            await panel.authenticate()
+        await panel.authenticate()
+        assert (await panel.get_server_stats()).panel_version == version
 
 
 @pytest.mark.asyncio
@@ -249,21 +249,23 @@ async def test_factory_builds_a_v342_adapter_for_each_supported_authentication_m
 
 
 @pytest.mark.asyncio
-async def test_mismatch_invalidates_a_previously_verified_session():
+async def test_patch_upgrade_keeps_verified_session_online():
     version = "3.4.2"
     calls = []
 
     def respond(request):
-        calls.append(path_of(request))
+        path = path_of(request)
+        calls.append(path)
+        if path == TRAFFIC:
+            return reply(OUTBOUND_OBJECT)
         return reply({**STATUS_OBJECT, "panelVersion": version})
 
     async with bearer_adapter(respond) as panel:
         await panel.authenticate()
         version = "3.4.3"
-        assert await panel.health_check() is PanelHealth.UNKNOWN
-        with pytest.raises(PanelProtocolError):
-            await panel.get_outbound_traffic()
-    assert calls == [STATUS, STATUS, STATUS]
+        assert await panel.health_check() is PanelHealth.ONLINE
+        assert (await panel.get_outbound_traffic())[0].tag == "proxy"
+    assert calls == [STATUS, STATUS, TRAFFIC]
 
 
 @pytest.mark.asyncio
@@ -306,3 +308,42 @@ async def test_payment_uses_authenticated_csrf_and_never_retries_an_ambiguous_re
             await panel.reset_payment_counter("proxy")
     assert resets == [{"tag": ["proxy"]}]
     assert upstream.login_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["3", "3.0.0", "v3.4.1", "3.8.10"])
+async def test_factory_uses_major_version_for_sanaei_3(version):
+    async with create_panel_adapter(
+        "sanaei", version, "https://panel.example", SecretStr("example-user"), SecretStr("example-password"),
+    ) as panel:
+        assert isinstance(panel, Sanaei342Adapter)
+
+
+@pytest.mark.asyncio
+async def test_early_sanaei_v3_uses_the_verified_legacy_outbound_routes_for_read_and_reset():
+    upstream = CookieFixture()
+    calls = []
+    legacy_traffic = f"{ROOT}panel/xray/getOutboundsTraffic"
+    legacy_reset = f"{ROOT}panel/xray/resetOutboundsTraffic"
+
+    def respond(request):
+        path = path_of(request)
+        calls.append((request.method, path))
+        if path == TRAFFIC:
+            return httpx.Response(404)
+        if path == legacy_traffic:
+            return reply(OUTBOUND_OBJECT)
+        if path == legacy_reset:
+            assert request.headers["x-csrf-token"] == upstream.csrf_token
+            assert parse_qs(request.content.decode()) == {"tag": ["proxy"]}
+            return reply()
+        if path == STATUS:
+            return reply({**STATUS_OBJECT, "panelVersion": "3.2.0"})
+        return upstream(request)
+
+    async with cookie_adapter(respond) as panel:
+        await panel.reset_payment_counter("proxy")
+        assert (await panel.get_outbound_traffic())[0].tag == "proxy"
+    assert calls[-4:] == [
+        ("GET", TRAFFIC), ("GET", legacy_traffic), ("POST", legacy_reset), ("GET", legacy_traffic),
+    ]

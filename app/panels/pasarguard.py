@@ -134,7 +134,7 @@ class PasarGuardAdapter(BasePanelAdapter):
                     raise _ListForbidden
                 raise AuthenticationFailed("دسترسی حساب جاری پاسارگارد تأیید نشد.")
             if response.status_code != 200:
-                raise PanelProtocolError("کد پاسخ پاسارگارد با قرارداد نسخهٔ ۵.۶.۰ مطابقت ندارد.")
+                raise PanelProtocolError("مسیر درخواستی پاسارگارد پاسخ مورد انتظار را برنگرداند.")
             return self._client.read_json(response)
 
     async def _current(self) -> _AdminRow:
