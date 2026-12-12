@@ -38,6 +38,18 @@ class PanelTag(Base):
     normalized_name: Mapped[str] = mapped_column(unique=True)
 
 
+class PasarGuardAdminTag(Base):
+    __tablename__ = "pasarguard_admin_tags"
+    __table_args__ = (
+        CheckConstraint("admin_id > 0", name="ck_pasarguard_admin_tags_admin_id"),
+        Index("ix_pasarguard_admin_tags_tag_id", "tag_id"),
+    )
+
+    panel_id: Mapped[int] = mapped_column(ForeignKey("panels.id", ondelete="CASCADE"), primary_key=True)
+    admin_id: Mapped[int] = mapped_column(primary_key=True)
+    tag_id: Mapped[int] = mapped_column(ForeignKey("panel_tags.id", ondelete="CASCADE"))
+
+
 class Panel(Base):
     __tablename__ = "panels"
     __table_args__ = (

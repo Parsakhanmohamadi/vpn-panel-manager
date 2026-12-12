@@ -9,6 +9,7 @@ from aiogram.types import CallbackQuery, ErrorEvent, InlineKeyboardButton, Messa
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.handlers.automatic_accounting import make_automatic_router, show_automatic
+from app.handlers.admin_tags import make_admin_tag_router, start_admin_tags
 from app.handlers.admin_traffic import make_admin_traffic_router, start_admin_report
 from app.handlers.group_reports import make_group_router
 from app.handlers.monitoring_settings import SETTING_ACTIONS, make_monitoring_settings_router, show_monitoring_settings
@@ -74,7 +75,7 @@ async def _show_list(message: Message, manager: PanelManager, page: int, timezon
 
 async def _show_detail(message: Message, manager: PanelManager, panel_id: int, timezone: ZoneInfo, *, notice="") -> None:
     panel, prices = await manager.panel(panel_id)
-    tag = await PanelTags(manager.sessions).get(panel.tag_id) if panel.tag_id is not None else None
+    tag = await PanelTags(manager.sessions).get(panel.tag_id) if panel.panel_type == "sanaei" and panel.tag_id is not None else None
     text = (
         f"📋 {panel.name}\n"
         f"{panel_label(panel.panel_type, panel.panel_version)}\n"
@@ -82,13 +83,16 @@ async def _show_detail(message: Message, manager: PanelManager, panel_id: int, t
         f"آخرین بررسی: {time_text(panel.last_checked_at, timezone)}\n"
         f"آخرین اتصال موفق: {time_text(panel.last_online_at, timezone)}\n"
         f"آدرس: {panel.base_url}\n"
-        f"تگ: {tag.name if tag else 'بدون تگ'}\n\n"
+        + (f"تگ: {tag.name if tag else 'بدون تگ'}\n\n" if panel.panel_type == "sanaei" else "\n")
         + "\n".join(f"تعرفه {number}: {price:,} تومان" if price else f"تعرفه {number}: غیرفعال"
                     for number, price in enumerate(prices, start=1))
     )
     if notice:
         text += f"\n\n{notice}"
-    await render(message, text, menu(*_panel_buttons(panel_id), [action("↩️ مدیریت پنل‌ها", "list")]),
+    buttons = _panel_buttons(panel_id)
+    if panel.panel_type == "pasarguard":
+        buttons.append([action("تگ ادمین‌ها", "admin_tags", panel_id)])
+    await render(message, text, menu(*buttons, [action("↩️ مدیریت پنل‌ها", "list")]),
                  screen=message.message_id)
 
 
@@ -187,6 +191,8 @@ def make_panel_router(*, timezone: ZoneInfo) -> Router:
                 await show_tags(message, panel_manager, item, for_cost=operation == "cost_tags")
             case "tag_add":
                 await prompt_for_tag(message, state)
+            case "admin_tags":
+                await start_admin_tags(message, state, panel_manager, item)
             case "cost_tag":
                 await start_tag_cost(message, state, panel_manager, item)
             case "tariffs":
@@ -223,6 +229,7 @@ def make_panel_router(*, timezone: ZoneInfo) -> Router:
     router.include_router(make_group_router())
     router.include_router(make_automatic_router())
     router.include_router(make_tags_router())
+    router.include_router(make_admin_tag_router())
     router.include_router(make_form_router())
     router.include_router(make_outbound_router(timezone=timezone))
     router.include_router(make_admin_traffic_router(timezone=timezone))

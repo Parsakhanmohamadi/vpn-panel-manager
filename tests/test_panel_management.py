@@ -1332,6 +1332,126 @@ async def test_tag_assignment_and_cost_select_only_the_panels_in_the_tag(telegra
 
 
 @pytest.mark.asyncio
+async def test_pasarguard_tags_are_selected_per_admin_and_filter_cost_report(telegram, manager, monkeypatch):
+    from app.services.panel_tags import PanelTags
+
+    now = datetime.now(UTC)
+    admins = tuple(PanelAdmin(index, name) for index, name in enumerate(("Alice", "Bob", "Carol"), 1))
+    seen = []
+
+    async def get_admin_traffic(_adapter, ids):
+        seen.append(ids)
+        return AdminTrafficReport(tuple(
+            AdminTraffic(admin, admin.id << 30, None, now) for admin in admins if admin.id in ids
+        ), (), AdminScope.ALL)
+
+    monkeypatch.setattr(MockAdapter, "get_admins", AsyncMock(return_value=AdminDirectory(admins, AdminScope.ALL)), raising=False)
+    monkeypatch.setattr(MockAdapter, "get_admin_traffic", get_admin_traffic, raising=False)
+    tags = PanelTags(manager.sessions)
+    first, second = await tags.add("Group A"), await tags.add("Group B")
+    value = draft("PasarGuard")
+    panel_id = await seed(manager, replace(value, tag_id=first.id, connection=replace(
+        value.connection, panel_type="pasarguard", panel_version="5.6.0",
+    )))
+    assert not await tags.members(first.id)
+
+    await telegram.text("/start")
+    await telegram.press("🖥 مدیریت پنل‌ها")
+    await telegram.press("📋 PasarGuard")
+    assert "تگ: Group A" not in telegram.last.text
+    await telegram.press("تگ ادمین‌ها")
+    for name, tag in (("Alice", "Group A"), ("Bob", "Group B"), ("Carol", "Group A")):
+        await telegram.press(f"{name} · بدون تگ")
+        await telegram.press(tag)
+        assert "تگ ادمین ذخیره شد" in telegram.last.text
+        await telegram.press("↩️ ادمین‌ها")
+    assert {admin: tag.id for admin, tag in (await tags.admin_tags(panel_id)).items()} == {
+        1: first.id, 2: second.id, 3: first.id,
+    }
+
+    await telegram.press("Bob · Group B")
+    await telegram.press("بدون تگ")
+    assert not await tags.members(second.id)
+
+    await telegram.text("/start")
+    await telegram.press("💰 محاسبه هزینه مصرف")
+    await telegram.press("محاسبه هزینه بر اساس تگ")
+    await telegram.press("Group A")
+    await telegram.press("استفاده از ادمین‌های همین تگ")
+    assert "ادمین‌های پاسارگارد با این تگ: 2" in telegram.last.text
+    await telegram.press("✅ دریافت گزارش")
+    assert seen == [(1, 3)]
+    await telegram.press("تعرفه اول | 1,200 تومان / GB")
+    assert "4.00 GB" in telegram.last.text
+    assert "4,800 تومان" in telegram.last.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retagged", [False, True])
+async def test_tag_payment_resets_only_tagged_pasarguard_admins(manager, monkeypatch, retagged):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.database.models import TelegramReportGroup
+    from app.services.group_reports import GroupReports, TOPICS
+    from app.services.panel_tags import PanelTags
+    from app.services.payments import PaymentError, PaymentService
+    from app.services.pricing import PanelConsumption, PricingInput, price_report
+
+    now = datetime.now(UTC)
+    tags = PanelTags(manager.sessions)
+    first, second = await tags.add("Group A"), await tags.add("Group B")
+    value = draft("PasarGuard")
+    panel_id = await seed(manager, replace(value, connection=replace(
+        value.connection, panel_type="pasarguard", panel_version="5.6.0",
+    )))
+    for admin_id, tag in ((1, first), (2, second), (3, first)):
+        panel, _ = await manager.panel(panel_id)
+        await tags.set_admin_tag(panel, admin_id, tag.id)
+    panel, _ = await manager.panel(panel_id)
+
+    counters = {"1": 1 << 30, "3": 3 << 30}
+    traffic = AsyncMock(return_value=AdminTrafficReport(tuple(
+        AdminTraffic(PanelAdmin(int(admin_id), name), counters[admin_id], None, now)
+        for admin_id, name in (("1", "Alice"), ("3", "Carol"))
+    ), (), AdminScope.ALL))
+    reset = AsyncMock()
+    monkeypatch.setattr(MockAdapter, "get_admin_traffic", traffic, raising=False)
+    monkeypatch.setattr(MockAdapter, "reset_payment_counter", reset, raising=False)
+
+    chat_id = -1001234567890
+    topics = dict(zip(TOPICS, range(1, len(TOPICS) + 1), strict=True))
+    async with manager.sessions.begin() as session:
+        session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
+    bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
+               get_chat_member=AsyncMock(return_value=SimpleNamespace(status="creator")),
+               me=AsyncMock(return_value=SimpleNamespace(username="panel_test_bot")),
+               send_document=AsyncMock(), send_message=AsyncMock())
+    source = PricingInput((PanelConsumption(
+        panel, sum(counters.values()), True, counters=counters, admin_names={"1": "Alice", "3": "Carol"},
+    ),), now, first.id, first.name)
+    quote = price_report(await PricingService(manager).rates_for(source.readings), 1)
+    payments = PaymentService(manager, GroupReports(manager))
+    payment_id = await payments.publish(bot, 101, source, quote)
+    body = bot.send_message.call_args.args[1]
+    assert "Alice — 1.00 GB — 1,200 تومان" in body
+    assert "Carol — 3.00 GB — 3,600 تومان" in body
+    assert "مجموع تعرفهٔ 1 — 4,800 تومان" in body
+
+    if retagged:
+        await tags.set_admin_tag(panel, 3, second.id)
+        with pytest.raises(PaymentError, match="ادمین‌های این تگ تغییر کرده‌اند"):
+            await payments.execute(bot, 101, payment_id)
+        traffic.assert_not_awaited()
+        reset.assert_not_awaited()
+    else:
+        await payments.execute(bot, 101, payment_id)
+        traffic.assert_awaited_once_with((1, 3))
+        assert [call.args for call in reset.await_args_list] == [("1",), ("3",)]
+    bot.send_document.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("backup_fails", [False, True])
 async def test_payment_backs_up_before_reset_and_never_resets_unselected_sources(manager, monkeypatch, backup_fails):
     from types import SimpleNamespace
@@ -1608,6 +1728,8 @@ async def test_automatic_schedule_bills_period_bytes_resets_exact_sources_and_ro
     pg = await seed(manager, replace(first, name="PasarGuard", connection=replace(
         first.connection, panel_type="pasarguard", panel_version="5.6.0", base_url="https://pasarguard.example/",
     )))
+    pg_panel, _ = await manager.panel(pg)
+    await PanelTags(manager.sessions).set_admin_tag(pg_panel, 2, tag.id)
     values = {"proxy": 2 << 30, "direct": 3 << 30, "2": 1 << 30}
     events = []
 

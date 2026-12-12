@@ -31,6 +31,7 @@ class PanelConsumption:
     complete: bool
     unavailable_reason: str | None = None
     counters: dict[str, int] | None = None
+    admin_names: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)

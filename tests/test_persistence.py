@@ -59,9 +59,9 @@ def test_migration_creates_expected_schema_and_detects_no_drift(tmp_path):
         assert names == {
             "alembic_version", "panels", "tariffs", "traffic_sources", "bot_settings", "panel_monitor_states",
             "telegram_report_groups", "telegram_report_messages", "panel_tags", "payments",
-            "automatic_schedules", "automatic_runs",
+            "automatic_schedules", "automatic_runs", "pasarguard_admin_tags",
         }
-        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0007",)
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0008",)
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
 
 
@@ -153,3 +153,33 @@ def test_dashboard_unit_migration_retires_pending_amounts_without_changing_count
         assert dict(connection.execute("SELECT topic, body FROM telegram_report_messages")) == {
             "legacy_daily": "1.07 GB", "legacy_finance": "1,288", "errors": "Connection failed",
         }
+
+
+def test_pasarguard_tag_migration_retires_legacy_tag_quotes_and_unreported_rollups(tmp_path):
+    db_path = tmp_path / "panel.sqlite3"
+    command.upgrade(migration_config(db_path), "0007")
+    with sqlite3.connect(db_path) as connection:
+        connection.executemany(
+            "INSERT INTO payments (id, actor_id, chat_id, status, created_at, payload, progress) "
+            "VALUES (?, 101, -100, ?, '2026-12-10', ?, '{}')",
+            [
+                ("general", "pending", '{"tag_id": null}'),
+                ("tagged", "pending", '{"tag_id": 1, "rows": [{"kind": "pasarguard"}]}'),
+                ("sanaei", "pending", '{"tag_id": 1, "rows": [{"kind": "sanaei"}]}'),
+                ("settled", "complete", '{"tag_id": 1, "rows": [{"kind": "pasarguard"}]}'),
+            ],
+        )
+        connection.executemany(
+            "INSERT INTO automatic_runs (schedule_id, due_at, period_start, chat_id, tag_id, tag_name, status, "
+            "reported, result) VALUES (?, '2026-12-12', '2026-12-11', -100, 1, 'Example', 'complete', ?, ?)",
+            [(1, False, '{"source": "*"}'), (2, False, '{"source": "2"}'), (3, True, '{"source": "3"}')],
+        )
+    upgrade_database(db_path)
+    with sqlite3.connect(db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM pasarguard_admin_tags").fetchone() == (0,)
+        assert dict(connection.execute("SELECT id, status FROM payments")) == {
+            "general": "pending", "sanaei": "pending", "tagged": "expired", "settled": "complete",
+        }
+        assert connection.execute("SELECT tag_id, tag_name FROM automatic_runs ORDER BY schedule_id").fetchall() == [
+            (1, "Example"), (None, None), (1, "Example"),
+        ]

@@ -68,6 +68,10 @@ class PanelForm:
         }
         return cls(screen, original=original, values=values, step="fields", sequential=False)
 
+    @property
+    def has_panel_tag(self) -> bool:
+        return self.values.get("kind", ("sanaei",))[0] == "sanaei"
+
     def draft(self) -> PanelInput:
         return PanelInput(
             self.values["name"],
@@ -76,7 +80,7 @@ class PanelForm:
                 PanelCredentials(self.values["username"], self.values["password"]),
             ),
             tuple(self.values[key] for key in _PRICES),
-            self.values.get("tag"),
+            self.values.get("tag") if self.has_panel_tag else None,
         )
 
     def button(self, text: str, command: str, value: str = "") -> InlineKeyboardButton:
@@ -139,7 +143,7 @@ async def show_step(message: Message, state: FSMContext, form: PanelForm, *, not
         rows = [[form.button(label, "kind", key)] for key, (_, _, label) in PANEL_KINDS.items()]
     elif step == "fields":
         text = "فیلد موردنظر را انتخاب کنید."
-        rows = [[form.button(label, "field", key)] for key, label in _FIELDS.items()]
+        rows = [[form.button(label, "field", key)] for key, label in _FIELDS.items() if key != "tag" or form.has_panel_tag]
         rows.append([form.button("بررسی و ادامه", "review")])
     elif step == "tag":
         text = "یک تگ برای این سرور انتخاب کنید (اختیاری)."
@@ -205,7 +209,7 @@ async def _review(
         f"خلاصهٔ پنل\n\nنام سرور: {draft.name}\n"
         f"نوع پنل: {panel_label(draft.connection.panel_type, draft.connection.panel_version)}\n"
         f"آدرس: {draft.connection.base_url}\n"
-        f"تگ: {tag.name if tag else 'بدون تگ'}\n"
+        + (f"تگ: {tag.name if tag else 'بدون تگ'}\n" if form.has_panel_tag else "")
         + "\n".join(f"{name}: {price:,} تومان" if price else f"{name}: غیرفعال"
                     for name, price in zip(TARIFF_NAMES, draft.tariffs, strict=True))
     )
@@ -230,6 +234,9 @@ async def _advance(message: Message, state: FSMContext, form: PanelForm, manager
             return
         form.step = _STEPS[index + 1]
         if form.step == "tag":
+            if not form.has_panel_tag:
+                await _review(message, state, form, manager)
+                return
             await _load_tags(form, manager)
             if not form.tags:
                 await _review(message, state, form, manager)
@@ -294,7 +301,7 @@ def make_form_router() -> Router:
         elif command == "fields" and form.step in {"confirm", "failed"}:
             form.step, form.sequential = "fields", False
             await show_step(message, state, form)
-        elif command == "field" and form.step == "fields" and value in _FIELDS:
+        elif command == "field" and form.step == "fields" and value in _FIELDS and (value != "tag" or form.has_panel_tag):
             form.step = value
             if value == "tag":
                 await _load_tags(form, panel_manager)

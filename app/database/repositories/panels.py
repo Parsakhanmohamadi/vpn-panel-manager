@@ -6,7 +6,7 @@ from pydantic import SecretStr
 from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.models import Panel, PanelMonitorState, Tariff, TrafficSource, utc_now
+from app.database.models import Panel, PanelMonitorState, PasarGuardAdminTag, Tariff, TrafficSource, utc_now
 from app.panels.urls import validate_panel_base_url
 from app.services.security import CredentialCipher
 
@@ -35,7 +35,7 @@ class PanelRepository:
         tag_id: int | None = None,
     ) -> Panel:
         panel = Panel(
-            name=name, tag_id=tag_id,
+            name=name, tag_id=tag_id if panel_type == "sanaei" else None,
             **self.connection_values(panel_type, panel_version, base_url, credentials),
         )
         self.session.add(panel)
@@ -60,7 +60,13 @@ class PanelRepository:
     async def list(self, *, offset: int = 0, limit: int | None = None, tag_id: int | None = None) -> list[Panel]:
         query = select(Panel).order_by(Panel.id).offset(offset).limit(limit)
         if tag_id is not None:
-            query = query.where(Panel.tag_id == tag_id)
+            admin_member = select(PasarGuardAdminTag.panel_id).where(
+                PasarGuardAdminTag.panel_id == Panel.id, PasarGuardAdminTag.tag_id == tag_id,
+            ).exists()
+            query = query.where(or_(
+                and_(Panel.panel_type == "sanaei", Panel.tag_id == tag_id),
+                and_(Panel.panel_type == "pasarguard", admin_member),
+            ))
         return list(await self.session.scalars(query))
 
     async def tariffs(self, panel_id: int) -> tuple[int, int, int]:
@@ -138,9 +144,10 @@ class PanelRepository:
         await self.session.execute(query)
 
     async def update_settings(self, panel: Panel, *, name: str, connection: dict, tag_id: int | None) -> bool:
-        result = await self.session.execute(
-            update(Panel).where(self._revision(panel)).values(name=name, tag_id=tag_id, **connection)
-        )
+        panel_type = connection.get("panel_type", panel.panel_type)
+        result = await self.session.execute(update(Panel).where(self._revision(panel)).values(
+            name=name, tag_id=tag_id if panel_type == "sanaei" else None, **connection,
+        ))
         return bool(result.rowcount)
 
     async def reset_monitor(self, panel_id: int) -> None:
