@@ -59,9 +59,9 @@ def test_migration_creates_expected_schema_and_detects_no_drift(tmp_path):
         assert names == {
             "alembic_version", "panels", "tariffs", "traffic_sources", "bot_settings", "panel_monitor_states",
             "telegram_report_groups", "telegram_report_messages", "panel_tags", "payments",
-            "automatic_schedules", "automatic_runs", "pasarguard_admin_tags",
+            "automatic_schedules", "automatic_runs", "pasarguard_admin_tags", "payment_checklist",
         }
-        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0008",)
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0009",)
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
 
 
@@ -182,4 +182,25 @@ def test_pasarguard_tag_migration_retires_legacy_tag_quotes_and_unreported_rollu
         }
         assert connection.execute("SELECT tag_id, tag_name FROM automatic_runs ORDER BY schedule_id").fetchall() == [
             (1, "Example"), (None, None), (1, "Example"),
+        ]
+
+
+def test_payment_checklist_upgrade_preserves_queued_reports(tmp_path):
+    db_path = tmp_path / "panel.sqlite3"
+    config = migration_config(db_path)
+    command.upgrade(config, "0008")
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("INSERT INTO telegram_report_groups VALUES (-100, 1, '{}', '{}')")
+        connection.execute(
+            "INSERT INTO telegram_report_messages (chat_id, topic, body) VALUES (-100, 'daily', 'Existing report')",
+        )
+    upgrade_database(db_path)
+    with sqlite3.connect(db_path) as connection:
+        assert connection.execute("SELECT topic, body, checklist_id FROM telegram_report_messages").fetchall() == [
+            ("daily", "Existing report", None),
+        ]
+    command.downgrade(config, "0008")
+    with sqlite3.connect(db_path) as connection:
+        assert connection.execute("SELECT topic, body FROM telegram_report_messages").fetchall() == [
+            ("daily", "Existing report"),
         ]

@@ -13,6 +13,7 @@ from app.database.models import PanelMonitorState, TelegramReportGroup
 from app.database.session import make_engine
 from app.handlers.monitor_alerts import send_monitor_alert
 from app.handlers.panels import make_panel_router
+from app.handlers.payment_checklist import make_checklist_router
 from app.handlers.payments import make_payments_router
 from app.handlers.start import make_start_router
 from app.middlewares.auth import AuthMiddleware
@@ -39,7 +40,7 @@ def create_dispatcher(
         fsm_strategy=FSMStrategy.USER_IN_CHAT,
         events_isolation=SimpleEventIsolation(),
     )
-    dispatcher.update.outer_middleware(AuthMiddleware(authorized_user_ids))
+    dispatcher.update.outer_middleware(AuthMiddleware(authorized_user_ids, checklist_enabled=panel_manager is not None))
     dispatcher.update.outer_middleware(dispatcher.fsm)
     if panel_manager is not None:
         dispatcher["panel_manager"] = panel_manager
@@ -48,6 +49,7 @@ def create_dispatcher(
         payments = PaymentService(panel_manager, reports)
         dispatcher["payments"] = payments
         dispatcher["automatic_accounting"] = AutomaticAccounting(panel_manager, reports, payments, authorized_user_ids)
+        dispatcher.include_router(make_checklist_router())
         dispatcher.include_router(make_payments_router())
         panel_manager.error_reporter = reports.error
         dispatcher["monitoring_settings"] = monitoring_settings or MonitoringSettings(
