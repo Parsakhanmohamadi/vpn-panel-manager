@@ -5,6 +5,7 @@ from aiogram.types import CallbackQuery, Message
 from app.keyboards.payment_checklist import ChecklistAction
 from app.services.accounting_calendar import accounting_time
 from app.services.group_reports import GroupReports, GroupSetupError
+from app.services.report_layout import report_entities
 
 
 def make_checklist_router() -> Router:
@@ -32,7 +33,8 @@ def make_checklist_router() -> Router:
             return
         assert entry.paid_at is not None
         try:
-            await message.edit_text(f"{entry.body}\n\n✅ پرداخت شد · {accounting_time(entry.paid_at)} تهران", reply_markup=None)
+            text = f"{entry.body}\n\n✅ پرداخت شد\nزمان ثبت • {accounting_time(entry.paid_at)} تهران"
+            await message.edit_text(text, reply_markup=None, entities=report_entities(text))
         except TelegramBadRequest as exc:
             if "message is not modified" not in exc.message.lower():
                 await callback.answer("پرداخت ثبت شد. برای تازه کردن پیام دوباره دکمه را بزنید.", show_alert=True)

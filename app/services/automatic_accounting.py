@@ -20,6 +20,7 @@ from app.services.panel_manager import EditSnapshot, PanelChanged, PanelManager
 from app.services.panel_tags import PanelTags
 from app.services.payments import QUOTE_LIFETIME, PaymentError, PaymentService
 from app.services.pricing import PricingService, calculate_charge, format_tomans
+from app.services.report_layout import report_label, report_section
 from app.services.security import CredentialProtectionError
 from app.services.traffic_service import TrafficService, format_bytes
 
@@ -275,16 +276,18 @@ class AutomaticAccounting:
         data = run.result
         source = f" · ادمین {data['source']}" if data["source"] != "*" else ""
         window = f"{accounting_time(run.period_start, seconds=True)} تا {accounting_time(run.due_at)}"
-        title = f"🖥 {data['panel']}{source}"
+        title = report_section(f"{report_label(data['panel'])}{source}")
         if run.status != "complete":
-            return f"{title}\n🗓 {window} تهران\n⚠️ برنامه متوقف شد. {data['error']}"
+            return f"{title}\nبازهٔ تهران • {window}\n⚠️ برنامه متوقف شد.\n{data['error']}"
         raw_counter = ""
         if data.get("counter_bytes", data["bytes"]) != data["bytes"]:
             raw_counter = f"\nشمارندهٔ پنل پیش از ریست: {format_bytes(data['counter_bytes'])}"
         return (
-            f"{title}\n🗓 {window} تهران\n"
-            f"📦 {format_bytes(data['bytes'])} | 💰 {format_tomans(_amount(data))} · {data['rate']}\n"
-            f"📍 زمان خواندن: {accounting_time(datetime.fromisoformat(data['measured_at']), seconds=True)} · ریست تأیید شد."
+            f"{title}\nبازهٔ تهران • {window}\n"
+            f"مصرف دوره • {format_bytes(data['bytes'])}\n"
+            f"هزینهٔ دوره • {format_tomans(_amount(data))} · {report_label(data['rate'])}\n"
+            f"زمان خواندن • {accounting_time(datetime.fromisoformat(data['measured_at']), seconds=True)}\n"
+            f"✅ ریست تأیید شد."
             f"{raw_counter}"
         )
 
@@ -294,11 +297,11 @@ class AutomaticAccounting:
         latest_start = max(item.period_start for item in items)
         body = (
             f"🏷 چک‌لیست پرداخت تگ «{name}»\n"
-            f"🗓 {accounting_time(start, seconds=True)} تا {accounting_time(due_at)} تهران"
+            f"بازهٔ تهران • {accounting_time(start, seconds=True)} تا {accounting_time(due_at)}"
         )
         if latest_start != start:
             body += f"\nآخرین شروع در این جمع {accounting_time(latest_start, seconds=True)} است."
-        return f"{body}\n💰 هزینهٔ دوره {format_tomans(total)}"
+        return f"{body}\n\n{report_section(f'هزینهٔ دوره • {format_tomans(total)}')}"
 
     async def _queue_reports(self) -> None:
         group = await self.groups.active_group()
@@ -311,26 +314,27 @@ class AutomaticAccounting:
             ).order_by(AutomaticRun.due_at, AutomaticRun.id)))
             tags = defaultdict(list)
             for run in runs:
-                enqueue(session, run.chat_id, "automatic", ["محاسبه اتوماتیک", self._summary(run)])
+                enqueue(session, run.chat_id, "automatic", ["📊 محاسبه اتوماتیک", "", self._summary(run)])
                 if run.tag_id is not None:
                     tags[(run.due_at, run.tag_id, run.tag_name)].append(run)
                 run.reported = True
             for (end, tag_id, name), items in tags.items():
                 successful = [item.result for item in items if item.status == "complete"]
-                lines = [f"🏷 جمع تگ «{name}» | موعد {accounting_time(end)} تهران"]
-                lines.extend(self._summary(item) for item in items)
+                lines = [f"🏷 جمع تگ «{name}»\nموعد • {accounting_time(end)} تهران"]
                 if successful:
                     with localcontext() as context:
                         context.prec = 100
                         total = sum((_amount(row) for row in successful), Decimal(0))
                     volume = format_bytes(sum(row["bytes"] for row in successful))
-                    lines.append(f"جمع مصرف: {volume} | جمع هزینه: {format_tomans(total)}")
+                    lines.extend(("", report_section("جمع این موعد"), f"جمع مصرف: {volume}",
+                                  f"جمع هزینه: {format_tomans(total)}"))
                 else:
                     lines.append("جمع مصرف و هزینه در دسترس نیست.")
                 if len(successful) != len(items):
                     lines.append("⚠️ جمع فقط شامل دوره‌های تکمیل‌شده است.")
                 else:
                     await enqueue_checklist(session, group.chat_id, tag_id, end, self._checklist_body(name, end, items, total))
+                lines.extend(f"\n{self._summary(item)}" for item in items)
                 enqueue(session, group.chat_id, "automatic", lines)
 
     async def tick(self, bot: Bot) -> None:

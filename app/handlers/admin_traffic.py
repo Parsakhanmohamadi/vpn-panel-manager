@@ -12,9 +12,10 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from app.database.models import Panel
 from app.handlers.panel_ui import answer_callback, render, time_text
 from app.handlers.pricing import start_cost_report
-from app.handlers.traffic_ui import ADMIN_SCOPE_TEXT, page_buttons, source_label, source_page_index, source_page_slice
+from app.handlers.traffic_ui import ADMIN_SCOPE_TEXT, details_heading, page_buttons, source_label, source_page_index, source_page_slice
 from app.keyboards.panels import action, menu
 from app.panels.base import PanelError
+from app.services.report_layout import report_section
 from app.services.group_reports import GroupReports
 from app.services.panel_manager import PanelChanged, PanelManager
 from app.services.pricing import PanelConsumption, PricingInput, traffic_counters
@@ -142,25 +143,28 @@ async def _show_report(
     entries.extend((admin_id, None) for admin_id in sorted(report.missing))
     flow.report_page = source_page_index(flow.report_page, len(entries))
     lines = [
-        f"📊 گزارش مصرف پاسارگارد\n🖥 سرور: {flow.panel.name}",
-        ADMIN_SCOPE_TEXT[report.scope],
-        "منبع: شمارندهٔ مصرف جاری در فهرست مدیران یا حساب جاری پاسارگارد. آغاز دورهٔ هر شمارنده اعلام نمی‌شود.",
+        f"📊 گزارش مصرف پاسارگارد\nپنل • {source_label(flow.panel.name)}",
     ]
+    summary = [report_section("خلاصهٔ مصرف")]
     total = report.total_bytes
     if total is None:
-        lines.append("مجموع مصرف در دسترس نیست.")
+        summary.append("مجموع مصرف در دسترس نیست.")
     else:
         label = "مجموع مصرف ادمین‌های دارای آمار" if report.unavailable else "مجموع مصرف انتخاب‌شده"
-        lines.append(f"{label}: {format_bytes(total)}")
+        summary.append(f"{label}: {format_bytes(total)}")
     if report.unavailable:
-        lines.append(f"⚠️ گزارش ناقص است. آمار {report.unavailable} ادمین در دسترس نیست.")
+        summary.append(f"⚠️ گزارش ناقص است. آمار {report.unavailable} ادمین در دسترس نیست.")
+    lines.append("\n".join(summary))
+    lines.append(f"{ADMIN_SCOPE_TEXT[report.scope]}\nآغاز دورهٔ شمارنده‌های مصرف جاری در پنل اعلام نمی‌شود.")
+    if entries:
+        lines.append(details_heading("جزئیات ادمین‌ها", flow.report_page, len(entries)))
     for admin_id, sample in entries[source_page_slice(flow.report_page)]:
         if sample is None:
             lines.append(f"شناسهٔ {admin_id}\nادمین در پاسخ فعلی قابل مشاهده نیست.")
             continue
         usage = format_bytes(sample.used_bytes) if sample.used_bytes is not None else "در دسترس نیست"
         lines.append(
-            f"👤 {source_label(sample.admin.username)}\n📦 مصرف جاری: {usage}\n"
+            f"{report_section(source_label(sample.admin.username))}\nمصرف جاری: {usage}\n"
             f"زمان دریافت: {time_text(sample.retrieved_at, timezone)}"
         )
     rows = []

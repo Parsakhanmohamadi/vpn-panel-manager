@@ -7,6 +7,7 @@ from app.handlers.panel_ui import render
 from app.keyboards.panels import action, menu
 from app.panels.base import AdminScope
 from app.services.panel_manager import PanelManager
+from app.services.report_layout import report_label, report_section
 
 _SOURCE_PAGE_SIZE = 6
 _PANEL_PAGE_SIZE = 8
@@ -21,8 +22,7 @@ TrafficButton = Callable[[str, str, int], InlineKeyboardButton]
 
 
 def source_label(label: str) -> str:
-    text = " ".join(label.splitlines())
-    return text if len(text) <= 120 else f"{text[:119]}…"
+    return report_label(label)
 
 
 def page_buttons(button: TrafficButton, operation: str, page: int, total: int) -> list[InlineKeyboardButton]:
@@ -41,6 +41,12 @@ def source_page_index(page: int, count: int) -> int:
 def source_page_slice(page: int) -> slice:
     start = page * _SOURCE_PAGE_SIZE
     return slice(start, start + _SOURCE_PAGE_SIZE)
+
+
+def details_heading(title: str, page: int, count: int) -> str:
+    pages = (count + _SOURCE_PAGE_SIZE - 1) // _SOURCE_PAGE_SIZE
+    suffix = f" · صفحهٔ {page + 1} از {pages}" if pages > 1 else ""
+    return report_section(f"{title}{suffix}")
 
 
 async def show_traffic_panels(message: Message, manager: PanelManager, page: int, *, for_cost: bool = False) -> None:

@@ -16,6 +16,7 @@ from app.services.accounting_calendar import RULE_LABELS, accounting_time
 from app.services.automatic_accounting import AutomaticAccounting, AutomaticAccountingError
 from app.services.group_reports import GroupReports, GroupSetupError
 from app.services.panel_manager import PanelChanged, PanelManager
+from app.services.report_layout import report_label, report_section
 from app.services.pricing import PricingService
 from app.services.traffic_service import TrafficService
 
@@ -69,7 +70,11 @@ async def show_automatic(
     for schedule in programs[source_page_slice(page)]:
         period = f"{schedule.hours} ساعت" if schedule.rule == "hours" else RULE_LABELS[schedule.rule]
         target = "" if schedule.source_key == "*" else f" · ادمین {schedule.source_key}"
-        lines.append(f"• {schedule.target['name'][:80]}{target} | {period} | {accounting_time(schedule.due_at)} تهران")
+        name = report_label(schedule.target["name"], limit=80)
+        lines.append(
+            f"{report_section(f'{name}{target}')}\n"
+            f"بازهٔ تکرار • {period}\nموعد بعدی • {accounting_time(schedule.due_at)} تهران"
+        )
         if schedule.status != "running":
             rows.append([draft.button(f"توقف برنامهٔ {schedule.id}", "pause", schedule.id)])
     if not programs:
@@ -168,8 +173,11 @@ def make_automatic_router() -> Router:
                 draft.tariff, draft.step = item, "confirm"
                 period = f"هر {draft.hours} ساعت" if draft.rule == "hours" else RULE_LABELS[draft.rule]
                 await _show(message, state, draft, (
+                    "تأیید برنامهٔ محاسبه اتوماتیک\n\n"
                     f"پنل: {draft.panel_name}\nمنبع: {draft.source_name}\nبازه: {period}\nتعرفه: {item}\n\n"
-                    "در موعد مقرر، شمارندهٔ انتخاب‌شده خودکار صفر می‌شود. در ثنایی پشتیبان قبل از ریست فرستاده می‌شود. هزینهٔ دورهٔ اول فقط از زمان ثبت نمونهٔ آغاز حساب می‌شود."
+                    "• در موعد مقرر شمارندهٔ انتخاب‌شده صفر می‌شود.\n"
+                    "• پشتیبان ثنایی پیش از ریست ارسال می‌شود.\n"
+                    "• هزینهٔ دورهٔ اول از زمان ثبت نمونهٔ آغاز حساب می‌شود."
                 ), [draft.button("تأیید و فعال‌سازی ریست خودکار", "activate")])
             elif command == "activate" and draft.step == "confirm":
                 schedule = await automatic_accounting.create(

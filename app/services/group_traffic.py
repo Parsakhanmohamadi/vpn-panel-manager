@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal, localcontext
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -15,6 +15,7 @@ from app.services.pricing import (
     price_report,
 )
 from app.services.security import CredentialProtectionError
+from app.services.report_layout import report_label, report_section
 from app.services.traffic_service import TrafficService, format_bytes
 
 INTERVAL = timedelta(hours=3)
@@ -168,10 +169,6 @@ def _average_per_hour(used: int, slots: int) -> str:
         return format_bytes(Decimal(used) / (slots * HOURS_PER_SLOT))
 
 
-def _label(name: str) -> str:
-    return " ".join(name.splitlines())[:100]
-
-
 def _daily_breakdown(row: dict, rates: tuple[TariffRate, ...]) -> list[str]:
     slots = row["slots"]
     result = [
@@ -185,18 +182,19 @@ def _daily_breakdown(row: dict, rates: tuple[TariffRate, ...]) -> list[str]:
     for rate in rates:
         if rate.price is not None:
             cost = format_tomans(calculate_charge(row["bytes"], rate.price)) if slots else "ناموجود"
-            result.append(f"💰 تعرفهٔ {rate.number} · {_label(rate.name)}: {cost}")
+            result.append(f"💰 تعرفهٔ {rate.number} · {report_label(rate.name)}: {cost}")
     if not any(rate.price is not None for rate in rates):
         result.append("💰 هزینه: تعرفهٔ فعال در دسترس نیست.")
     return result
 
 
-def hourly_pasarguard(title: str, sample: CounterSample, previous: dict | None) -> list[str]:
+def hourly_pasarguard(title: str, period: str, sample: CounterSample, previous: dict | None) -> list[str]:
     rows: dict = {}
     record_pasarguard_interval(rows, sample, previous)
     row = rows[sample.key]
     volume = format_bytes(row["bytes"]) if row["slots"] else "ناموجود"
-    lines = [f"{title} · {_label(sample.panel.name)}", "", f"📦 مجموع مصرف پنل پاسارگارد: {volume}"]
+    heading = report_section(f"پاسارگارد · {report_label(sample.panel.name)}")
+    lines = [f"{title}\n{period}\n\n{heading}", f"📦 مجموع مصرف پنل پاسارگارد: {volume}"]
     if sample.admins is None:
         return [*lines, "آمار ادمین‌ها در دسترس نیست."]
     if row["complete_slots"] == 0:
@@ -205,17 +203,22 @@ def hourly_pasarguard(title: str, sample: CounterSample, previous: dict | None) 
         lines.append("🔎 دامنهٔ گزارش به ادمین‌های قابل مشاهده محدود است.")
     if not sample.admins:
         lines.append("ادمینی برای گزارش وجود ندارد.")
+    if row["admins"]:
+        lines.extend(("", report_section("مصرف ادمین‌ها")))
     for admin in sorted(row["admins"].values(), key=lambda item: item["name"].casefold()):
         used = format_bytes(admin["bytes"]) if admin["slots"] else "ناموجود"
-        lines.append(f"👤 {_label(admin['name'])} — {used}")
+        lines.append(f"• {report_label(admin['name'])} — {used}")
     return lines
 
 
 def daily_volume(day: str, daily: dict, rated: dict[str, RatedPanel]) -> list[list[str]]:
-    title = f"📊 گزارش روزانه | {day} | تهران ۰۰:۰۰ تا ۰۰:۰۰"
+    title = "📊 گزارش روزانه"
+    next_day = date.fromisoformat(day) + timedelta(days=1)
+    period = f"بازهٔ تهران • {day} 00:00 تا {next_day} 00:00"
     reports = []
     for key, row in daily.items():
-        lines = [f"{title} · {_label(row['name'])}", ""]
+        heading = report_section(report_label(row["name"]))
+        lines = [f"{title}\n{period}\n\n{heading}"]
         rates = rated[key].rates if key in rated else ()
         admins = row.get("admins")
         if admins is None:
@@ -226,44 +229,50 @@ def daily_volume(day: str, daily: dict, rated: dict[str, RatedPanel]) -> list[li
                 (admins[identifier] for identifier in visible if admins[identifier]["status"] == "active"),
                 key=lambda admin: admin["name"].casefold(),
             )
-            lines.append("🖥 جمع کل پنل پاسارگارد")
+            lines.append("جمع کل پنل پاسارگارد")
             lines.extend(_daily_breakdown(row, rates))
             if row.get("scope") != AdminScope.ALL:
                 lines.append("🔎 دامنهٔ گزارش به ادمین‌های قابل مشاهده محدود است.")
-            lines.extend(("", f"👥 ادمین‌های فعال: {len(active)} | ادمین‌های قابل مشاهده: {len(visible)}"))
+            lines.extend(("", report_section("ادمین‌های پاسارگارد"),
+                          f"ادمین‌های فعال: {len(active)} • ادمین‌های قابل مشاهده: {len(visible)}"))
             if any(admins[identifier]["status"] is None for identifier in visible):
                 lines.append("وضعیت فعالیت بعضی ادمین‌ها در پاسخ پنل مشخص نبود.")
             if len(active) != len(visible):
                 lines.append("جمع پنل، مصرف ثبت‌شدهٔ سایر ادمین‌ها را هم در بر می‌گیرد.")
             for admin in active:
-                lines.append("\n".join(("", f"👤 {_label(admin['name'])}", *_daily_breakdown(admin, rates))))
+                lines.append("\n".join(("", report_section(f"ادمین · {report_label(admin['name'])}"),
+                                         *_daily_breakdown(admin, rates))))
         reports.append(lines)
-    return reports or [[title, "پنلی برای گزارش وجود ندارد."]]
+    return reports or [[title, period, "", "پنلی برای گزارش وجود ندارد."]]
 
 
 def daily_cost(day: str, daily: dict, rated_by_key: dict[str, RatedPanel]) -> list[str]:
-    lines = [f"حساب و کتاب | {day} | تهران", "جمع‌ها به تفکیک شمارهٔ تعرفه هستند."]
+    lines = [f"💰 حساب و کتاب\nتاریخ گزارش • {day} تهران"]
     rated = tuple(rated_by_key.values())
     numbers = active_tariff_numbers(rated)
-    for panel in rated:
-        if all(rate.price is None for rate in panel.rates):
-            lines.append(f"• {panel.reading.panel.name} — تعرفهٔ فعال در دسترس نیست.")
+    unavailable = [
+        f"• {report_label(panel.reading.panel.name)} — تعرفهٔ فعال در دسترس نیست."
+        for panel in rated if all(rate.price is None for rate in panel.rates)
+    ]
     missing = daily.keys() - rated_by_key.keys()
-    for key in sorted(missing):
-        lines.append(f"• {daily[key]['name']} — پنل یا تعرفهٔ آن در دسترس نیست.")
+    unavailable.extend(
+        f"• {report_label(daily[key]['name'])} — پنل یا تعرفهٔ آن در دسترس نیست." for key in sorted(missing)
+    )
+    if unavailable:
+        lines.extend(("", report_section("موارد بدون تعرفه"), *unavailable))
     for number in numbers:
         report = price_report(rated, number)
-        lines.append(f"تعرفهٔ {number}")
+        lines.extend(("", report_section(f"تعرفهٔ {number}")))
         for charge in report.lines:
-            name = charge.reading.panel.name
+            name = report_label(charge.reading.panel.name)
             if charge.amount is None:
                 lines.append(f"• {name} — {charge.reason}")
             else:
                 status = " (مصرف ناقص)" if not charge.reading.complete else ""
-                lines.append(f"• {name} ({charge.tariff.name}) — {format_tomans(charge.amount)}{status}")
+                lines.append(f"• {name} ({report_label(charge.tariff.name)}) — {format_tomans(charge.amount)}{status}")
         total = format_tomans(report.total) if report.total is not None else "ناموجود"
         status = " (ناقص)" if report.incomplete or missing else ""
-        lines.append(f"مجموع تعرفهٔ {number} — {total}{status}")
+        lines.append(report_section(f"مجموع تعرفهٔ {number} — {total}{status}"))
     if not numbers:
         lines.append("مجموع هزینه در دسترس نیست. تعرفهٔ فعالی برای پنل‌های گزارش وجود ندارد.")
     return lines

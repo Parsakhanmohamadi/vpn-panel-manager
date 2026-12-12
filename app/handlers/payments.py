@@ -29,12 +29,12 @@ def make_payments_router() -> Router:
         assert payment is not None
         rows = payment.payload["rows"]
         text = (
-            f"پرداخت {payment.id} برای {len(rows)} پنل\n\n"
-            "ابتدا فایل پشتیبان پنل‌های ثنایی در تاپیک بکاپ ارسال می‌شود. سپس مبلغ طبق آخرین خواندن ثبت می‌شود "
-            "و فقط خروجی‌ها و ادمین‌های انتخاب‌شده صفر می‌شوند. اعضای گروه به فایل‌های پشتیبان دسترسی دارند. "
-            "این ریست مصرف قابل بازگشت نیست."
+            f"💳 تأیید پرداخت و ریست\nشناسه • {payment.id}\nپنل‌های انتخاب‌شده • {len(rows)}\n\n"
+            "• پشتیبان پنل‌های ثنایی در تاپیک بکاپ برای اعضای گروه ارسال می‌شود.\n"
+            "• مبلغ طبق آخرین خواندن ثبت و شمارندهٔ خروجی‌ها و ادمین‌های انتخاب‌شده صفر می‌شود.\n\n"
+            "⚠️ این ریست مصرف قابل بازگشت نیست."
         )
-        await message.answer(text, reply_markup=menu(
+        await render(message, text, menu(
             [InlineKeyboardButton(text="تأیید پرداخت و ریست", callback_data=ConfirmPayment(payment_id=payment_id).pack())],
             [action("✖️ لغو", "home")],
         ))

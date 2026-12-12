@@ -29,6 +29,7 @@ from app.services.group_traffic import (
 from app.services.monitoring_settings import DEFAULT_HOURLY_REPORT_HOURS
 from app.services.panel_manager import PanelManager
 from app.services.pricing import PricingService
+from app.services.report_layout import report_entities, report_label, report_pages, report_section
 from app.services.traffic_service import format_bytes
 
 TOPICS = {
@@ -72,15 +73,8 @@ def _previous_snapshots(boundary: datetime, interval: timedelta, saved: dict, ti
 
 
 def enqueue(session: AsyncSession, chat_id: int, topic: str, lines: list[str]) -> None:
-    chunk = ""
-    for line in lines:
-        # Keep each Telegram message below its limit even for non-BMP characters.
-        if len(chunk) + len(line) + 1 > 1900:
-            session.add(TelegramReportMessage(chat_id=chat_id, topic=topic, body=chunk))
-            chunk = lines[0] + "\n"
-        chunk += ("\n" if chunk and not chunk.endswith("\n") else "") + line
-    if chunk:
-        session.add(TelegramReportMessage(chat_id=chat_id, topic=topic, body=chunk))
+    for body in report_pages(lines):
+        session.add(TelegramReportMessage(chat_id=chat_id, topic=topic, body=body))
 
 
 async def enqueue_checklist(
@@ -141,7 +135,7 @@ class GroupReports:
             async with self.sessions.begin() as session:
                 group = await session.get(TelegramReportGroup, chat_id)
                 group.active, group.checkpoint = True, {}
-                enqueue(session, chat_id, "changes", [f"مدیر {actor} — گزارش‌های گروه را فعال کرد."])
+                enqueue(session, chat_id, "changes", ["📝 گزارش تغییرات", "", f"مدیر {actor} — گزارش‌های گروه را فعال کرد."])
             self._generation += 1
             self._last_errors.clear()
 
@@ -186,7 +180,7 @@ class GroupReports:
                     PaymentChecklist.id == entry_id, PaymentChecklist.paid_at.is_(None),
                 ).values(paid_at=utc_now(), paid_by=actor))
                 if result.rowcount:
-                    enqueue(session, chat_id, "changes", [f"عضو {actor} — پرداخت چک‌لیست {entry_id} را ثبت کرد."])
+                    enqueue(session, chat_id, "changes", ["📝 گزارش تغییرات", "", f"عضو {actor} — پرداخت چک‌لیست {entry_id} را ثبت کرد."])
                 return entry
 
     async def disconnect(self, bot: Bot, chat_id: int, actor: int) -> bool:
@@ -206,7 +200,7 @@ class GroupReports:
                 await session.execute(delete(TelegramReportMessage).where(TelegramReportMessage.chat_id == chat_id))
             self._generation += 1
             try:
-                await self._send(bot, group, "changes", f"مدیر {actor} — ارسال گزارش به این گروه را قطع کرد.")
+                await self._send(bot, group, "changes", f"📝 گزارش تغییرات\n\nمدیر {actor} — ارسال گزارش به این گروه را قطع کرد.")
             except TelegramAPIError:
                 logger.warning("Unable to deliver the Telegram group disconnection event")
             return True
@@ -223,7 +217,7 @@ class GroupReports:
         target = f" — پنل {panel_id}" if panel_id is not None else ""
         timestamp = datetime.now(REPORT_TIMEZONE).strftime("%Y-%m-%d %H:%M")
         try:
-            await self._event("changes", [f"{timestamp} | تهران", f"مدیر {actor} — {operation}{target}"])
+            await self._event("changes", ["📝 گزارش تغییرات", f"زمان • {timestamp} تهران", "", f"مدیر {actor} — {operation}{target}"])
         except SQLAlchemyError:
             logger.warning("Unable to queue a Telegram audit message")
 
@@ -233,7 +227,7 @@ class GroupReports:
             return
         try:
             time_text = datetime.now(REPORT_TIMEZONE).strftime("%Y-%m-%d %H:%M")
-            queued = await self._event("errors", [f"{time_text} | تهران", description])
+            queued = await self._event("errors", ["⚠️ گزارش خطاها", f"زمان • {time_text} تهران", "", description])
         except SQLAlchemyError:
             logger.warning("Unable to queue a Telegram error message")
         else:
@@ -244,7 +238,10 @@ class GroupReports:
 
     @staticmethod
     async def _send(bot: Bot, group: TelegramReportGroup, topic: str, body: str) -> None:
-        await bot.send_message(group.chat_id, body, message_thread_id=group.topics[topic], link_preview_options=PREVIEW)
+        await bot.send_message(
+            group.chat_id, body, message_thread_id=group.topics[topic],
+            link_preview_options=PREVIEW, entities=report_entities(body),
+        )
 
     async def deliver(self, bot: Bot) -> None:
         generation = self._generation
@@ -282,7 +279,7 @@ class GroupReports:
                     else:
                         message = await bot.send_message(
                             group.chat_id, item.body, message_thread_id=group.topics[item.topic],
-                            reply_markup=checklist_button(item.checklist_id),
+                            reply_markup=checklist_button(item.checklist_id), entities=report_entities(item.body),
                         )
                 except TelegramBadRequest as exc:
                     if "thread not found" in exc.message.lower():
@@ -357,7 +354,10 @@ class GroupReports:
         boundary = max(at for at, due in ((daily_boundary, daily_due), (hourly_boundary, hourly_due)) if due)
         for sample in samples:
             if sample.issue:
-                pending.append(("errors", [f"{boundary:%Y-%m-%d %H:%M} | تهران", f"{sample.panel.name} — {sample.issue}"]))
+                pending.append(("errors", [
+                    "⚠️ گزارش خطاها", f"زمان • {boundary:%Y-%m-%d %H:%M} تهران", "",
+                    f"{report_label(sample.panel.name)} — {sample.issue}",
+                ]))
 
         async with self._lock, self.sessions.begin() as session:
             current = await session.get(TelegramReportGroup, group.chat_id)
@@ -399,8 +399,10 @@ class GroupReports:
             record_interval(daily, sample.key, sample.panel.name, used)
             if not sample.issue and used is None and previous_sample and previous_sample.get("counters"):
                 pending.append(("errors", [
-                    f"{boundary:%Y-%m-%d %H:%M} | تهران",
-                    f"{sample.panel.name} — شمارنده یا مجموعهٔ منابع بین دو نمونه تغییر کرده است.",
+                    "⚠️ گزارش خطاها",
+                    f"زمان • {boundary:%Y-%m-%d %H:%M} تهران",
+                    "",
+                    f"{report_label(sample.panel.name)} — شمارنده یا مجموعهٔ منابع بین دو نمونه تغییر کرده است.",
                 ]))
         if boundary.hour == 0:
             await close_day(closing_day)
@@ -416,22 +418,25 @@ class GroupReports:
         start = boundary - interval
         timely = captured_at - boundary <= SAMPLE_GRACE
         before = _previous_snapshots(boundary, interval, previous, timely)
-        title = f"📊 گزارش ساعتی | {hours} ساعت | {start:%Y-%m-%d %H:%M} تا {boundary:%Y-%m-%d %H:%M} | تهران"
-        window = [title]
+        title = f"📊 گزارش ساعتی · {hours} ساعت"
+        period = f"بازهٔ تهران • {start:%Y-%m-%d %H:%M} تا {boundary:%Y-%m-%d %H:%M}"
+        window = []
         for sample in samples:
             previous_sample = before.get(sample.key)
             if sample.panel.panel_type == "pasarguard":
-                pending.append(("hourly", hourly_pasarguard(title, sample, previous_sample)))
+                pending.append(("hourly", hourly_pasarguard(title, period, sample, previous_sample)))
                 continue
             used = interval_bytes(previous_sample, snapshots[sample.key])
             amount = "ناموجود" if used is None else format_bytes(used)
-            window.append(f"• {sample.panel.name} — {amount}")
+            window.append(f"• {report_label(sample.panel.name)} — {amount}")
+        if window:
+            window.insert(0, report_section("مصرف پنل‌های ثنایی"))
         if not timely:
-            window.append("نمونه‌برداری این بازه به‌موقع انجام نشد.")
+            window.append("⚠️ نمونه‌برداری این بازه به‌موقع انجام نشد.")
         if not samples:
             window.append("پنلی برای گزارش وجود ندارد.")
-        if len(window) > 1:
-            pending.append(("hourly", window))
+        if window:
+            pending.append(("hourly", [f"{title}\n{period}", "", *window]))
         checkpoint["hourly"] = {
             "hours": hours, "boundary": boundary.isoformat(), "snapshots": snapshots if timely else {},
         }

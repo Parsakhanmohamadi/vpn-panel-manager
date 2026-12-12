@@ -12,9 +12,10 @@ from pydantic import SecretStr
 from app.database.models import Panel
 from app.handlers.panel_ui import answer_callback, delete_secret_message, render, time_text
 from app.handlers.pricing import start_cost_report
-from app.handlers.traffic_ui import page_buttons, source_label, source_page_index, source_page_slice
+from app.handlers.traffic_ui import details_heading, page_buttons, source_label, source_page_index, source_page_slice
 from app.keyboards.panels import action, menu
 from app.panels.base import PanelError, TrafficUnavailable, TwoFactorRequired
+from app.services.report_layout import report_section
 from app.services.group_reports import GroupReports
 from app.services.panel_manager import PanelChanged, PanelManager
 from app.services.pricing import PanelConsumption, PricingInput, traffic_counters
@@ -114,24 +115,27 @@ async def _show_report(
     entries.extend((tag, None) for tag in sorted(report.missing))
     flow.report_page = source_page_index(flow.report_page, len(entries))
     text = [
-        f"📊 گزارش خروجی‌های {flow.panel.name}",
-        "منبع: شمارنده‌های تجمعی Outbound در ثنایی. شروع دوره در پاسخ پنل مشخص نیست.",
+        f"📊 گزارش خروجی‌های ثنایی\nپنل • {source_label(flow.panel.name)}",
     ]
+    summary = [report_section("خلاصهٔ مصرف")]
     if report.total_bytes is None:
-        text.append("مجموع مصرف در دسترس نیست.")
+        summary.append("مجموع مصرف در دسترس نیست.")
     else:
         label = "مجموع مصرف خروجی‌های دارای آمار" if report.missing else "مجموع مصرف انتخاب‌شده"
-        text.append(f"{label}: {format_bytes(report.total_bytes)}")
+        summary.append(f"{label}: {format_bytes(report.total_bytes)}")
     if report.missing:
-        text.append(f"⚠️ گزارش ناقص است. آمار {len(report.missing)} خروجی در دسترس نیست.")
-    text.append("اگر یک ترافیک در چند خروجی ثبت شده باشد، ممکن است در مجموع چند بار شمرده شود.")
+        summary.append(f"⚠️ گزارش ناقص است. آمار {len(report.missing)} خروجی در دسترس نیست.")
+    text.append("\n".join(summary))
+    text.append("آغاز دورهٔ شمارنده‌های تجمعی مشخص نیست. ترافیک ثبت‌شده در چند خروجی ممکن است چند بار شمرده شود.")
+    if entries:
+        text.append(details_heading("جزئیات خروجی‌ها", flow.report_page, len(entries)))
     for tag, sample in entries[source_page_slice(flow.report_page)]:
         if sample is None:
-            text.append(f"{source_label(tag)}\nآمار در دسترس نیست.")
+            text.append(f"{report_section(source_label(tag))}\nآمار در دسترس نیست.")
         else:
             text.append(
-                f"{source_label(tag)}\n"
-                f"آپلود: {format_bytes(sample.upload_bytes)} | "
+                f"{report_section(source_label(tag))}\n"
+                f"آپلود: {format_bytes(sample.upload_bytes)}\n"
                 f"دانلود: {format_bytes(sample.download_bytes)}\n"
                 f"مصرف کل: {format_bytes(sample.total_bytes)}\n"
                 f"زمان دریافت: {time_text(sample.retrieved_at, timezone)}"

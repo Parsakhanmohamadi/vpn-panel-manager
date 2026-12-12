@@ -27,6 +27,7 @@ from app.services.group_reports import GroupReports
 from app.services.monitoring_settings import MonitoringSettings
 from app.services.panel_manager import STATUS_TEXT, PanelChanged, PanelManager
 from app.services.panel_tags import PanelTags
+from app.services.report_layout import report_label, report_section
 from app.services.security import CredentialProtectionError
 
 _PAGE_SIZE = 4
@@ -55,7 +56,8 @@ async def _show_list(message: Message, manager: PanelManager, page: int, timezon
         summary.append("پنلی ثبت نشده است.")
     for panel in panels:
         summary.append(
-            f"{panel.name} | {panel_label(panel.panel_type, panel.panel_version)}\n"
+            f"{report_section(report_label(panel.name))}\n"
+            f"{panel_label(panel.panel_type, panel.panel_version)}\n"
             f"{STATUS_TEXT[PanelHealth(panel.status)]}\n"
             f"آخرین بررسی: {time_text(panel.last_checked_at, timezone)}\n"
             f"آخرین اتصال موفق: {time_text(panel.last_online_at, timezone)}"
@@ -77,13 +79,14 @@ async def _show_detail(message: Message, manager: PanelManager, panel_id: int, t
     panel, prices = await manager.panel(panel_id)
     tag = await PanelTags(manager.sessions).get(panel.tag_id) if panel.panel_type == "sanaei" and panel.tag_id is not None else None
     text = (
-        f"📋 {panel.name}\n"
+        f"📋 {report_label(panel.name)}\n"
         f"{panel_label(panel.panel_type, panel.panel_version)}\n"
         f"{STATUS_TEXT[PanelHealth(panel.status)]}\n"
         f"آخرین بررسی: {time_text(panel.last_checked_at, timezone)}\n"
         f"آخرین اتصال موفق: {time_text(panel.last_online_at, timezone)}\n"
         f"آدرس: {panel.base_url}\n"
-        + (f"تگ: {tag.name if tag else 'بدون تگ'}\n\n" if panel.panel_type == "sanaei" else "\n")
+        + (f"تگ: {report_label(tag.name) if tag else 'بدون تگ'}\n" if panel.panel_type == "sanaei" else "")
+        + f"\n{report_section('تعرفه‌ها')}\n"
         + "\n".join(f"تعرفه {number}: {price:,} تومان" if price else f"تعرفه {number}: غیرفعال"
                     for number, price in enumerate(prices, start=1))
     )
