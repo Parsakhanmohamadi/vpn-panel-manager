@@ -153,6 +153,23 @@ class TelegramReportGroup(Base):
     checkpoint: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
+class PaymentChecklist(Base):
+    __tablename__ = "payment_checklist"
+    __table_args__ = (
+        UniqueConstraint("chat_id", "tag_id", "due_at", name="uq_checklist_tag_due"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    chat_id: Mapped[int] = mapped_column(ForeignKey("telegram_report_groups.chat_id", ondelete="CASCADE"))
+    tag_id: Mapped[int]
+    due_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    body: Mapped[str]
+    message_id: Mapped[int | None]
+    paid_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    paid_by: Mapped[int | None]
+
+
 class TelegramReportMessage(Base):
     __tablename__ = "telegram_report_messages"
     __table_args__ = (Index("ix_telegram_report_messages_chat", "chat_id", "id"),)
@@ -161,6 +178,10 @@ class TelegramReportMessage(Base):
     chat_id: Mapped[int] = mapped_column(ForeignKey("telegram_report_groups.chat_id", ondelete="CASCADE"))
     topic: Mapped[str]
     body: Mapped[str]
+    checklist_id: Mapped[int | None] = mapped_column(
+        ForeignKey("payment_checklist.id", name="fk_report_message_payment_checklist"),
+    )
+
 
 class Payment(Base):
     __tablename__ = "payments"

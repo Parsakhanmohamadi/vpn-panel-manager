@@ -13,10 +13,14 @@ from aiogram.exceptions import (
 )
 from aiogram.types import LinkPreviewOptions
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.models import AutomaticSchedule, BotSetting, Payment, TelegramReportGroup, TelegramReportMessage
+from app.database.models import (
+    AutomaticSchedule, BotSetting, Payment, PaymentChecklist, TelegramReportGroup, TelegramReportMessage, utc_now,
+)
+from app.keyboards.payment_checklist import checklist_button
 from app.services.group_traffic import (
     HOURS_PER_SLOT, INTERVAL, CounterSample, collect_samples, daily_cost, daily_rates, daily_volume, hourly_pasarguard, interval_bytes,
     record_interval,
@@ -36,6 +40,7 @@ TOPICS = {
     "finance": "حساب و کتاب",
     "payments": "پرداختی‌ها",
     "automatic": "محاسبه اتوماتیک",
+    "checklist": "چک لیست پرداختی ها",
 }
 REPORT_TIMEZONE = ZoneInfo("Asia/Tehran")
 SAMPLE_GRACE = timedelta(minutes=2)
@@ -76,6 +81,19 @@ def enqueue(session: AsyncSession, chat_id: int, topic: str, lines: list[str]) -
         chunk += ("\n" if chunk and not chunk.endswith("\n") else "") + line
     if chunk:
         session.add(TelegramReportMessage(chat_id=chat_id, topic=topic, body=chunk))
+
+
+async def enqueue_checklist(
+    session: AsyncSession, chat_id: int, tag_id: int, due_at: datetime, body: str,
+) -> None:
+    statement = insert(PaymentChecklist).values(chat_id=chat_id, tag_id=tag_id, due_at=due_at, body=body)
+    entry_id = await session.scalar(statement.on_conflict_do_nothing(
+        index_elements=[PaymentChecklist.chat_id, PaymentChecklist.tag_id, PaymentChecklist.due_at],
+    ).returning(PaymentChecklist.id))
+    if entry_id is not None:
+        session.add(TelegramReportMessage(
+            chat_id=chat_id, topic="checklist", body=f"{body}\n\nآیا پرداخت شد؟", checklist_id=entry_id,
+        ))
 
 
 class GroupReports:
@@ -147,6 +165,29 @@ class GroupReports:
                 raise GroupSetupError("ارسال فایل پشتیبان ثنایی فقط به گروه خصوصی انجام می‌شود.")
             await self._ensure_topics(bot, group)
             return group
+
+    async def confirm_checklist(
+        self, bot: Bot, chat_id: int, thread_id: int | None, message_id: int, entry_id: int, actor: int,
+    ) -> PaymentChecklist:
+        async with self._lock:
+            group = await self.active_group()
+            if group is None or group.chat_id != chat_id or thread_id is None or group.topics.get("checklist") != thread_id:
+                raise GroupSetupError("این چک‌لیست در تاپیک فعال گروه در دسترس نیست.")
+            membership = await bot.get_chat_member(chat_id, actor)
+            if membership.status not in {ChatMemberStatus.CREATOR, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.MEMBER} and (
+                membership.status != ChatMemberStatus.RESTRICTED or not membership.is_member
+            ):
+                raise GroupSetupError("ثبت پرداخت برای اعضای فعلی گروه در دسترس است.")
+            async with self.sessions.begin() as session:
+                entry = await session.get(PaymentChecklist, entry_id)
+                if entry is None or entry.chat_id != chat_id or entry.message_id != message_id:
+                    raise GroupSetupError("پیام چک‌لیست معتبر نیست.")
+                result = await session.execute(update(PaymentChecklist).where(
+                    PaymentChecklist.id == entry_id, PaymentChecklist.paid_at.is_(None),
+                ).values(paid_at=utc_now(), paid_by=actor))
+                if result.rowcount:
+                    enqueue(session, chat_id, "changes", [f"عضو {actor} — پرداخت چک‌لیست {entry_id} را ثبت کرد."])
+                return entry
 
     async def disconnect(self, bot: Bot, chat_id: int, actor: int) -> bool:
         async with self._lock:
@@ -230,13 +271,19 @@ class GroupReports:
             ))
         blocked = set()
         for item in messages:
-            if item.topic in blocked:
+            if item.topic in blocked or item.topic not in group.topics:
                 continue
             async with self._lock:
                 if generation != self._generation:
                     return
                 try:
-                    await self._send(bot, group, item.topic, item.body)
+                    if item.checklist_id is None:
+                        await self._send(bot, group, item.topic, item.body)
+                    else:
+                        message = await bot.send_message(
+                            group.chat_id, item.body, message_thread_id=group.topics[item.topic],
+                            reply_markup=checklist_button(item.checklist_id),
+                        )
                 except TelegramBadRequest as exc:
                     if "thread not found" in exc.message.lower():
                         await self._replace_topic(bot, group, item.topic)
@@ -248,6 +295,10 @@ class GroupReports:
                     blocked.add(item.topic)
                     continue
                 async with self.sessions.begin() as session:
+                    if item.checklist_id is not None:
+                        await session.execute(update(PaymentChecklist).where(
+                            PaymentChecklist.id == item.checklist_id,
+                        ).values(message_id=message.message_id))
                     await session.execute(delete(TelegramReportMessage).where(TelegramReportMessage.id == item.id))
 
     async def _replace_topic(self, bot: Bot, group: TelegramReportGroup, topic: str) -> None:

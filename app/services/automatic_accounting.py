@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import logging
 import secrets
@@ -13,7 +15,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.database.models import AutomaticRun, AutomaticSchedule, Panel, Payment, utc_now
 from app.panels.base import PanelError
 from app.services.accounting_calendar import RULE_LABELS, accounting_time, next_cutoff, next_full_hour
-from app.services.group_reports import GroupReports, GroupSetupError, enqueue
+from app.services.group_reports import GroupReports, GroupSetupError, enqueue, enqueue_checklist
 from app.services.panel_manager import EditSnapshot, PanelChanged, PanelManager
 from app.services.panel_tags import PanelTags
 from app.services.payments import QUOTE_LIFETIME, PaymentError, PaymentService
@@ -286,6 +288,18 @@ class AutomaticAccounting:
             f"{raw_counter}"
         )
 
+    @staticmethod
+    def _checklist_body(name: str, due_at: datetime, items: list[AutomaticRun], total: Decimal) -> str:
+        start = min(item.period_start for item in items)
+        latest_start = max(item.period_start for item in items)
+        body = (
+            f"🏷 چک‌لیست پرداخت تگ «{name}»\n"
+            f"🗓 {accounting_time(start, seconds=True)} تا {accounting_time(due_at)} تهران"
+        )
+        if latest_start != start:
+            body += f"\nآخرین شروع در این جمع {accounting_time(latest_start, seconds=True)} است."
+        return f"{body}\n💰 هزینهٔ دوره {format_tomans(total)}"
+
     async def _queue_reports(self) -> None:
         group = await self.groups.active_group()
         if group is None:
@@ -301,7 +315,7 @@ class AutomaticAccounting:
                 if run.tag_id is not None:
                     tags[(run.due_at, run.tag_id, run.tag_name)].append(run)
                 run.reported = True
-            for (end, _, name), items in tags.items():
+            for (end, tag_id, name), items in tags.items():
                 successful = [item.result for item in items if item.status == "complete"]
                 lines = [f"🏷 جمع تگ «{name}» | موعد {accounting_time(end)} تهران"]
                 lines.extend(self._summary(item) for item in items)
@@ -315,6 +329,8 @@ class AutomaticAccounting:
                     lines.append("جمع مصرف و هزینه در دسترس نیست.")
                 if len(successful) != len(items):
                     lines.append("⚠️ جمع فقط شامل دوره‌های تکمیل‌شده است.")
+                else:
+                    await enqueue_checklist(session, group.chat_id, tag_id, end, self._checklist_body(name, end, items, total))
                 enqueue(session, group.chat_id, "automatic", lines)
 
     async def tick(self, bot: Bot) -> None:

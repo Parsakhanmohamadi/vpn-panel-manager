@@ -1092,7 +1092,7 @@ async def test_monitor_reuses_adapter_until_connection_changes_and_then_closes_i
 
 
 @pytest.mark.asyncio
-async def test_group_settings_creates_eight_forum_topics_and_audits_settings(telegram, manager, monkeypatch):
+async def test_group_settings_creates_forum_topics_and_audits_settings(telegram, manager, monkeypatch):
     from types import SimpleNamespace
     from app.services.group_reports import TOPICS
 
@@ -1103,14 +1103,14 @@ async def test_group_settings_creates_eight_forum_topics_and_audits_settings(tel
         side_effect=[SimpleNamespace(status="administrator", can_manage_topics=True), SimpleNamespace(status="creator")],
     ))
     monkeypatch.setattr(bot, "create_forum_topic", AsyncMock(
-        side_effect=[SimpleNamespace(message_thread_id=i) for i in range(10, 18)],
+        side_effect=[SimpleNamespace(message_thread_id=i) for i in range(10, 10 + len(TOPICS))],
     ))
     monkeypatch.setattr(bot, "send_message", AsyncMock())
     await telegram.text("/start")
     await telegram.press("اتصال به گروه تلگرامی")
     await telegram.press("اتصال گروه")
     await telegram.text(str(group_id))
-    assert "هشت تاپیک" in telegram.last.text
+    assert "چک‌لیست پرداخت" in telegram.last.text
     assert [call.args for call in bot.create_forum_topic.await_args_list] == [(group_id, name) for name in TOPICS.values()]
     await telegram.text("/start")
     await telegram.press("⚙️ تنظیمات")
@@ -1150,7 +1150,7 @@ async def test_group_reports_persist_and_compute_midnight_totals_by_tariff(manag
     group_id = -1001234567890
     bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
                get_chat_member=AsyncMock(return_value=SimpleNamespace(status="creator")),
-               create_forum_topic=AsyncMock(side_effect=[SimpleNamespace(message_thread_id=i) for i in range(1, 9)]),
+               create_forum_topic=AsyncMock(side_effect=[SimpleNamespace(message_thread_id=i) for i in range(1, 1 + len(TOPICS))]),
                send_message=AsyncMock())
     reports = GroupReports(manager)
     await reports.connect(bot, group_id, 101)
@@ -1201,7 +1201,7 @@ async def test_group_permission_and_partial_topic_creation_are_recoverable(manag
     from app.services.group_reports import GroupReports, GroupSetupError, TOPICS
 
     chat_id = -1001234567890
-    topics = [SimpleNamespace(message_thread_id=i) for i in range(1, 9)]
+    topics = [SimpleNamespace(message_thread_id=i) for i in range(1, 1 + len(TOPICS))]
     bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
                get_chat_member=AsyncMock(return_value=SimpleNamespace(status="member")),
                create_forum_topic=AsyncMock())
@@ -1229,14 +1229,14 @@ async def test_group_report_marks_reset_and_missed_intervals_as_incomplete(manag
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    from app.services.group_reports import GroupReports, REPORT_TIMEZONE
+    from app.services.group_reports import GroupReports, REPORT_TIMEZONE, TOPICS
     from app.services.group_traffic import CounterSample
 
     panel_id = await seed(manager, draft())
     panel, _ = await manager.panel(panel_id)
     bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
                get_chat_member=AsyncMock(return_value=SimpleNamespace(status="creator")),
-               create_forum_topic=AsyncMock(side_effect=[SimpleNamespace(message_thread_id=i) for i in range(1, 9)]),
+               create_forum_topic=AsyncMock(side_effect=[SimpleNamespace(message_thread_id=i) for i in range(1, 1 + len(TOPICS))]),
                send_message=AsyncMock())
     reports = GroupReports(manager)
     await reports.connect(bot, -1001234567890, 101)
@@ -1492,7 +1492,7 @@ async def test_payment_backs_up_before_reset_and_never_resets_unselected_sources
     monkeypatch.setattr(MockAdapter, "reset_payment_counter", reset, raising=False)
 
     chat_id = -1001234567890
-    topics = dict(zip(TOPICS, range(1, 9), strict=True))
+    topics = dict(zip(TOPICS, range(1, len(TOPICS) + 1), strict=True))
     async with manager.sessions.begin() as session:
         session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
     bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
@@ -1595,7 +1595,7 @@ async def test_midnight_daily_topic_lists_active_pasarguard_admins_and_whole_pan
     panel, _ = await manager.panel(panel_id)
     now = datetime(2026, 12, 12, tzinfo=REPORT_TIMEZONE)
     chat_id = -1001234567890
-    topics = dict(zip(TOPICS, range(1, 9), strict=True))
+    topics = dict(zip(TOPICS, range(1, len(TOPICS) + 1), strict=True))
     async with manager.sessions.begin() as session:
         session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
     bot = Mock(send_message=AsyncMock())
@@ -1665,7 +1665,7 @@ async def test_pasarguard_hourly_details_follow_five_hour_schedule_across_midnig
     settings = MonitoringSettings(manager.sessions, Settings(_env_file=None))
     await settings.update(hourly_report_hours=5)
     chat_id = -1001234567890
-    topics = dict(zip(TOPICS, range(1, 9), strict=True))
+    topics = dict(zip(TOPICS, range(1, len(TOPICS) + 1), strict=True))
     async with manager.sessions.begin() as session:
         session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
     bot = Mock(send_message=AsyncMock())
@@ -1712,8 +1712,8 @@ async def test_automatic_schedule_bills_period_bytes_resets_exact_sources_and_ro
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    from app.database.models import AutomaticRun, TelegramReportGroup
-    from app.services.accounting_calendar import TEHRAN
+    from app.database.models import AutomaticRun, PaymentChecklist, TelegramReportGroup
+    from app.services.accounting_calendar import TEHRAN, accounting_time
     from app.services.automatic_accounting import AutomaticAccounting
     from app.services.group_reports import GroupReports, TOPICS
     from app.services.panel_tags import PanelTags
@@ -1730,6 +1730,9 @@ async def test_automatic_schedule_bills_period_bytes_resets_exact_sources_and_ro
     )))
     pg_panel, _ = await manager.panel(pg)
     await PanelTags(manager.sessions).set_admin_tag(pg_panel, 2, tag.id)
+    await seed(manager, replace(first, name="Without schedule", connection=replace(
+        first.connection, base_url="https://unscheduled.example/",
+    )))
     values = {"proxy": 2 << 30, "direct": 3 << 30, "2": 1 << 30}
     events = []
 
@@ -1760,7 +1763,8 @@ async def test_automatic_schedule_bills_period_bytes_resets_exact_sources_and_ro
         session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
     bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
                get_chat_member=AsyncMock(return_value=SimpleNamespace(status="creator")),
-               send_document=AsyncMock(side_effect=send_backup), send_message=AsyncMock())
+               send_document=AsyncMock(side_effect=send_backup),
+               send_message=AsyncMock(return_value=SimpleNamespace(message_id=909)))
     groups = GroupReports(manager)
     monkeypatch.setattr(groups, "sample", AsyncMock())
     service = AutomaticAccounting(manager, groups, PaymentService(manager, groups), frozenset({101}))
@@ -1773,17 +1777,27 @@ async def test_automatic_schedule_bills_period_bytes_resets_exact_sources_and_ro
     await groups.deliver(bot)
     text = "\n".join(call.args[1] for call in bot.send_message.await_args_list
                      if call.kwargs["message_thread_id"] == topics["automatic"])
+    checklist = [call for call in bot.send_message.await_args_list
+                 if call.kwargs["message_thread_id"] == topics["checklist"]]
     assert "جمع تگ «همکاران»" in text and "ادمین 2" in text
     assert "PasarGuard" in text and "Sanaei" in text
     async with manager.sessions() as session:
         runs = list(await session.scalars(select(AutomaticRun).order_by(AutomaticRun.id)))
         assert len(runs) == 2 and all(run.reported for run in runs)
+        entries = list(await session.scalars(select(PaymentChecklist)))
     if backup_fails:
+        assert not checklist and not entries
         assert events == ["backup", "2"]
         assert [run.status for run in runs] == ["paused", "complete"]
         assert "جمع فقط شامل دوره‌های تکمیل‌شده است" in text
         assert "3,600 تومان" in text and values["proxy"] == 4 << 30
     else:
+        (entry,), (post,) = entries, checklist
+        assert entry.tag_id == tag.id and entry.message_id == 909 and entry.paid_at is None
+        assert "8,400 تومان" in post.args[1] and "آیا پرداخت شد؟" in post.args[1]
+        assert accounting_time(moment[0]) in post.args[1]
+        assert "Sanaei" not in post.args[1] and "PasarGuard" not in post.args[1]
+        assert post.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == f"pcheck:{entry.id}"
         assert events == ["backup", "proxy", "direct", "2"]
         assert [run.status for run in runs] == ["complete", "complete"]
         assert "جمع مصرف: 7.00 GB | جمع هزینه: 8,400 تومان" in text
@@ -1791,6 +1805,83 @@ async def test_automatic_schedule_bills_period_bytes_resets_exact_sources_and_ro
         moment[0] += timedelta(days=1)
         await service.tick(bot)
         assert events[-3:] == ["backup", "proxy", "direct"]
+        async with manager.sessions() as session:
+            entries = list(await session.scalars(select(PaymentChecklist).order_by(PaymentChecklist.due_at)))
+            assert len(entries) == 2 and entries[1].due_at == moment[0]
+            assert "3,600 تومان" in entries[1].body
+
+
+@pytest.mark.asyncio
+async def test_payment_checklist_group_member_can_confirm_once_from_its_own_message(telegram, manager, monkeypatch):
+    from types import SimpleNamespace
+
+    from aiogram.methods import AnswerCallbackQuery
+
+    from app.database.models import PaymentChecklist, TelegramReportGroup
+    from app.keyboards.payment_checklist import ChecklistAction
+    from app.services.group_reports import TOPICS, enqueue_checklist
+
+    chat_id = -1001234567890
+    due_at = datetime(2026, 12, 12, tzinfo=UTC)
+    topics = dict(zip(TOPICS, range(1, len(TOPICS) + 1), strict=True))
+    thread_id = topics.pop("checklist")
+    async with manager.sessions.begin() as session:
+        session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
+        await session.flush()
+        await enqueue_checklist(session, chat_id, 1, due_at, "تگ تهران · 1,200 تومان")
+        await enqueue_checklist(session, chat_id, 1, due_at, "این پیام نباید تکرار شود")
+
+    bot = telegram.bot
+    monkeypatch.setattr(bot, "create_forum_topic", AsyncMock(return_value=SimpleNamespace(message_thread_id=thread_id)))
+    monkeypatch.setattr(bot, "send_message", AsyncMock(return_value=SimpleNamespace(message_id=909)))
+    monkeypatch.setattr(bot, "get_chat_member", AsyncMock(side_effect=lambda _, actor: SimpleNamespace(
+        status="left" if actor == 404 else "member",
+    )))
+    reports = telegram.dispatcher["group_reports"]
+    await reports.deliver(bot)
+    bot.create_forum_topic.assert_awaited_once_with(chat_id, "چک لیست پرداختی ها")
+    bot.send_message.assert_awaited_once()
+    async with manager.sessions() as session:
+        (entry,) = list(await session.scalars(select(PaymentChecklist)))
+        entry_id = entry.id
+        assert entry.message_id == 909 and entry.paid_by is None
+
+    action = ChecklistAction(entry=entry_id).pack()
+
+    async def press(actor, *, chat=chat_id, thread=thread_id, message_id=909, data=action):
+        await telegram._feed(callback_query={
+            "id": f"check-{telegram.update_id}",
+            "chat_instance": "checklist-group",
+            "from": {"id": actor, "first_name": "Member", "is_bot": False},
+            "data": data,
+            "message": {
+                **telegram.message(message_id, "Original checklist", sender=telegram.sender),
+                "chat": {"id": chat, "type": "supergroup", "is_forum": True},
+                "message_thread_id": thread, "is_topic_message": True,
+            },
+        })
+
+    await press(101, data="pn:detail:1")
+    assert not telegram.events
+    await press(202, chat=-1001234567891)
+    await press(202, thread=thread_id - 1)
+    bot.get_chat_member.assert_not_awaited()
+    await press(404)
+    await press(202, message_id=910)
+    assert not any(isinstance(method, EditMessageText) for method in telegram.events)
+    assert all(method.show_alert for method in telegram.events if isinstance(method, AnswerCallbackQuery))
+
+    await press(202)
+    assert telegram.last.message_id == 909
+    assert "پرداخت شد" in telegram.last.text and telegram.last.reply_markup is None
+    async with manager.sessions() as session:
+        paid = await session.get(PaymentChecklist, entry_id)
+        assert paid.paid_by == 202 and paid.paid_at is not None
+        first_payment = paid.paid_at
+    await press(303)
+    async with manager.sessions() as session:
+        paid = await session.get(PaymentChecklist, entry_id)
+        assert (paid.paid_by, paid.paid_at) == (202, first_payment)
 
 
 @pytest.mark.asyncio
