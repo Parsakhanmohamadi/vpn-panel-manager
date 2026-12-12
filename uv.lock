@@ -318,6 +318,27 @@ wheels = [
 ]
 
 [[package]]
+name = "jalali-core"
+version = "1.0.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/96/a3/4d031c07424c2f0bb94082577481f9cce128451e7368e71eb4f696cfdc2c/jalali_core-1.0.1.tar.gz", hash = "sha256:980e8d9485e188f5d4396c586e8b6f81e926af6feef2325af42f3e0729c46be3", size = 13028, upload-time = "2026-12-02T08:43:06.542Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/be/d1/bf86898065336f381da9a7f679901525cfafa6cc665181b9b3de68a614c5/jalali_core-1.0.1-py3-none-any.whl", hash = "sha256:cbb2150d02c50828595751010cf6fb019313c6689e9c86f4f68f059c4563ad59", size = 13606, upload-time = "2026-12-02T08:43:05.848Z" },
+]
+
+[[package]]
+name = "jdatetime"
+version = "5.3.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "jalali-core" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/7a/6e/b5896a5e627d30f43a95af14ab80f503410875bc2e178989ceaba576cdbb/jdatetime-5.3.0.tar.gz", hash = "sha256:d20eb9fc2a00e86493a6156b2a0e4e579f23379e8fea186a0e603fd36a130227", size = 22177, upload-time = "2026-05-19T07:20:34.48Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c9/e2/4c45bbf81e7f0f982cfd1f67f81f3c1e90bd3f04299564dea839bd3eef33/jdatetime-5.3.0-py3-none-any.whl", hash = "sha256:85cb960808dc2287c93d4c7431cddcd367ee6d81c321a4db1700ee3e1d8aafcc", size = 12540, upload-time = "2026-05-19T07:20:33.23Z" },
+]
+
+[[package]]
 name = "magic-filter"
 version = "1.0.12"
 source = { registry = "https://pypi.org/simple" }
@@ -608,6 +629,7 @@ dependencies = [
     { name = "alembic" },
     { name = "cryptography" },
     { name = "httpx" },
+    { name = "jdatetime" },
     { name = "pydantic-settings" },
     { name = "sqlalchemy", extra = ["asyncio"] },
 ]
@@ -625,6 +647,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.16,<2" },
     { name = "cryptography", specifier = ">=46,<50" },
     { name = "httpx", specifier = ">=0.28.1,<1" },
+    { name = "jdatetime", specifier = ">=5.2,<6" },
     { name = "pydantic-settings", specifier = ">=2.12,<3" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.44,<3" },
 ]

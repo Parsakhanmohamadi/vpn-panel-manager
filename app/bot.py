@@ -16,6 +16,7 @@ from app.handlers.panels import make_panel_router
 from app.handlers.payments import make_payments_router
 from app.handlers.start import make_start_router
 from app.middlewares.auth import AuthMiddleware
+from app.services.automatic_accounting import AutomaticAccounting
 from app.services.group_reports import GroupReports
 from app.services.monitoring import MonitorService
 from app.services.monitoring_settings import MonitoringSettings
@@ -44,7 +45,9 @@ def create_dispatcher(
         dispatcher["panel_manager"] = panel_manager
         reports = group_reports or GroupReports(panel_manager)
         dispatcher["group_reports"] = reports
-        dispatcher["payments"] = PaymentService(panel_manager, reports)
+        payments = PaymentService(panel_manager, reports)
+        dispatcher["payments"] = payments
+        dispatcher["automatic_accounting"] = AutomaticAccounting(panel_manager, reports, payments, authorized_user_ids)
         dispatcher.include_router(make_payments_router())
         panel_manager.error_reporter = reports.error
         dispatcher["monitoring_settings"] = monitoring_settings or MonitoringSettings(
@@ -78,11 +81,16 @@ async def run_bot(token: str, authorized_user_ids: frozenset[int], settings: Set
             authorized_user_ids, panel_manager=manager, monitoring_settings=options, group_reports=group_reports, timezone=timezone,
         )
         await dispatcher["payments"].recover_interrupted()
+        accounting = dispatcher["automatic_accounting"]
+        await accounting.recover_interrupted()
         async with Bot(token=token) as bot:
             monitor = MonitorService(
                 manager, options, partial(send_monitor_alert, bot, authorized_user_ids, timezone),
             )
-            background = (asyncio.create_task(monitor.run()), asyncio.create_task(group_reports.run(bot)))
+            background = (
+                asyncio.create_task(monitor.run()), asyncio.create_task(group_reports.run(bot)),
+                asyncio.create_task(accounting.run(bot)),
+            )
             try:
                 await dispatcher.start_polling(
                     bot,

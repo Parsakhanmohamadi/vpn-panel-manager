@@ -163,3 +163,47 @@ class Payment(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
     payload: Mapped[dict] = mapped_column(JSON)
     progress: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class AutomaticSchedule(Base):
+    __tablename__ = "automatic_schedules"
+    __table_args__ = (
+        Index("ix_automatic_schedules_due", "status", "due_at"),
+        Index("uq_automatic_schedule_target", "target_key", "source_key", unique=True,
+              sqlite_where=text("status IN ('active', 'arming', 'running')")),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    panel_id: Mapped[int] = mapped_column(ForeignKey("panels.id", ondelete="CASCADE"))
+    target_key: Mapped[str]
+    source_key: Mapped[str]
+    actor_id: Mapped[int]
+    chat_id: Mapped[int]
+    status: Mapped[str]
+    rule: Mapped[str]
+    hours: Mapped[int | None]
+    tariff: Mapped[int]
+    due_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    period_start: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    target: Mapped[dict] = mapped_column(JSON)
+    baseline: Mapped[dict] = mapped_column(JSON)
+
+
+class AutomaticRun(Base):
+    __tablename__ = "automatic_runs"
+    __table_args__ = (
+        UniqueConstraint("schedule_id", "due_at", name="uq_automatic_run_schedule_due"),
+        Index("ix_automatic_runs_reports", "reported", "due_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    schedule_id: Mapped[int]
+    due_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    period_start: Mapped[datetime] = mapped_column(UTCDateTime())
+    chat_id: Mapped[int]
+    tag_id: Mapped[int | None]
+    tag_name: Mapped[str | None]
+    status: Mapped[str]
+    reported: Mapped[bool]
+    result: Mapped[dict] = mapped_column(JSON)

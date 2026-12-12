@@ -23,8 +23,9 @@ class PaymentError(Exception):
     pass
 
 
-def pending(payment: Payment | None, actor: int) -> bool:
+def pending(payment: Payment | None, actor: int, *, automatic: bool = False) -> bool:
     return bool(payment and payment.actor_id == actor and payment.status == "pending"
+                and bool(payment.payload.get("automatic")) == automatic
                 and utc_now() - payment.created_at <= QUOTE_LIFETIME)
 
 
@@ -60,7 +61,8 @@ class PaymentService:
             interrupted = await session.scalars(select(Payment).where(Payment.status == "processing"))
             for payment in interrupted:
                 payment.status = "interrupted"
-                if group is not None and group.chat_id == payment.chat_id and "payments" in group.topics:
+                if (group is not None and group.chat_id == payment.chat_id and "payments" in group.topics
+                        and not payment.payload.get("automatic")):
                     enqueue(session, group.chat_id, "payments", [
                         f"پرداخت {payment.id} با توقف سرویس قطع شد.",
                         "نتیجهٔ ثبت‌شدهٔ ریست‌ها را بررسی کنید. عملیات خودکار تکرار نمی‌شود.",
@@ -182,9 +184,11 @@ class PaymentService:
             raise PaymentError(f"تنظیمات پنل «{row['name']}» تغییر کرده است. گزارش تازه بگیرید.")
         return snapshot
 
-    async def _refresh(self, row: dict, adapter: BasePanelAdapter) -> dict:
+    async def _refresh(self, row: dict, adapter: BasePanelAdapter, *, all_outbounds: bool = False) -> dict:
         if row["kind"] == "sanaei":
             available = {sample.tag: sample.total_bytes for sample in await adapter.get_outbound_traffic()}
+            if all_outbounds and available.keys() != row["counters"].keys():
+                raise PaymentError("فهرست اوت‌باندها هنگام بستن دوره تغییر کرد.")
         else:
             report = await adapter.get_admin_traffic(tuple(int(key) for key in row["counters"]))
             available = {str(sample.admin.id): sample.used_bytes for sample in report.samples}
@@ -196,9 +200,9 @@ class PaymentService:
             counters[identifier] = current
         return {**row, "counters": counters}
 
-    async def execute(self, bot: Bot, actor: int, payment_id: str) -> str:
+    async def execute(self, bot: Bot, actor: int, payment_id: str, *, automatic: bool = False) -> str:
         payment = await self.get(payment_id)
-        if not pending(payment, actor):
+        if not pending(payment, actor, automatic=automatic):
             raise PaymentError("این درخواست معتبر نیست یا زمان آن تمام شده است.")
         assert payment is not None
         rows = payment.payload["rows"]
@@ -207,6 +211,8 @@ class PaymentService:
             raise PaymentError("گروه مقصد تغییر کرده است. گزارش تازه بگیرید.")
         await self._claim(payment)
         tariff = payment.payload["tariff"]
+        schedule = payment.payload.get("automatic")
+        deadline = datetime.fromisoformat(schedule["deadline"]) if schedule else None
         completed = []
         attempted = None
         try:
@@ -235,14 +241,26 @@ class PaymentService:
                 fresh = []
                 for row, adapter in zip(rows, adapters, strict=True):
                     async with self.panels.check_slots:
-                        fresh.append(await self._refresh(row, adapter))
+                        fresh.append(await self._refresh(row, adapter, all_outbounds=automatic))
+                if schedule:
+                    for row in fresh:
+                        baseline = schedule["baseline"]
+                        if baseline.keys() != row["counters"].keys() or any(
+                            amount < baseline[key] for key, amount in row["counters"].items()
+                        ):
+                            raise PaymentError("شمارنده یا اوت‌باندهای انتخاب‌شده از ابتدای دوره تغییر کرده‌اند.")
+                        row["period_bytes"] = sum(amount - baseline[key] for key, amount in row["counters"].items())
+                        row["measured_at"] = utc_now().isoformat()
                 for row in fresh:
                     await self._current_snapshot(row, tariff)
                 await self._record(payment, "processing", final_rows=fresh)
-                await self._publish_lines(bot, group, _payment_lines(payment, fresh, "پرداخت آمادهٔ صفرسازی"))
+                if not automatic:
+                    await self._publish_lines(bot, group, _payment_lines(payment, fresh, "پرداخت آمادهٔ صفرسازی"))
                 for row, adapter in zip(fresh, adapters, strict=True):
                     await self._current_snapshot(row, tariff)
                     for identifier in row["counters"]:
+                        if deadline is not None and utc_now() > deadline:
+                            raise PaymentError("مهلت بستن دقیق این دوره گذشته است.")
                         active = await self.groups.active_group()
                         if active is None or active.chat_id != group.chat_id:
                             raise PaymentError("اتصال گروه در جریان پرداخت تغییر کرد.")
@@ -256,7 +274,7 @@ class PaymentService:
         except Exception as exc:
             uncertain = attempted is not None or bool(completed)
             status = "partial" if uncertain else "failed"
-            await self._record(payment, status, attempted=attempted, completed=completed)
+            await self._record(payment, status, attempted=attempted, completed=completed, finished_at=utc_now().isoformat())
             detail = (str(exc) if isinstance(exc, PaymentError) else "دریافت پشتیبان، ارسال تلگرام یا پاسخ پنل ناموفق بود.")
             summary = (
                 f"پرداخت {payment.id} متوقف شد. {detail}\n"
@@ -265,15 +283,17 @@ class PaymentService:
             )
             await self.groups.error(summary, deduplicate=False)
             try:
-                await self._publish_lines(bot, group, [summary])
+                if not automatic:
+                    await self._publish_lines(bot, group, [summary])
             except Exception:
                 pass
             raise PaymentError(summary) from None
-        await self._record(payment, "complete", completed=completed, attempted=None)
+        await self._record(payment, "complete", completed=completed, attempted=None, completed_at=utc_now().isoformat())
         summary = f"پرداخت {payment.id} ثبت شد. {len(completed)} شمارندهٔ انتخاب‌شده صفر شد."
         await self.groups.audit(actor, f"پرداخت {payment.id} را ثبت کرد")
         try:
-            await self._publish_lines(bot, group, [summary])
+            if not automatic:
+                await self._publish_lines(bot, group, [summary])
         except Exception:
             await self.groups.error(f"اعلام نتیجهٔ پرداخت {payment.id} در تاپیک پرداختی‌ها ممکن نشد.")
         return summary

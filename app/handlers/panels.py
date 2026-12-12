@@ -8,6 +8,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, ErrorEvent, InlineKeyboardButton, Message
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.handlers.automatic_accounting import make_automatic_router, show_automatic
 from app.handlers.admin_traffic import make_admin_traffic_router, start_admin_report
 from app.handlers.group_reports import make_group_router
 from app.handlers.monitoring_settings import SETTING_ACTIONS, make_monitoring_settings_router, show_monitoring_settings
@@ -20,6 +21,7 @@ from app.handlers.pricing import make_pricing_router, start_tariff_settings
 from app.handlers.traffic_ui import show_traffic_modes, show_traffic_panels
 from app.keyboards.panels import PanelAction, action, main_menu, menu
 from app.panels.base import PanelHealth
+from app.services.automatic_accounting import AutomaticAccounting
 from app.services.group_reports import GroupReports
 from app.services.monitoring_settings import MonitoringSettings
 from app.services.panel_manager import STATUS_TEXT, PanelChanged, PanelManager
@@ -117,7 +119,7 @@ def make_panel_router(*, timezone: ZoneInfo) -> Router:
     @router.callback_query(PanelAction.filter(~F.action.in_(SETTING_ACTIONS)))
     async def panel_action(
         callback: CallbackQuery, callback_data: PanelAction, state: FSMContext, panel_manager: PanelManager,
-        monitoring_settings: MonitoringSettings,
+        monitoring_settings: MonitoringSettings, automatic_accounting: AutomaticAccounting,
     ) -> None:
         message = await answer_callback(callback)
         operation, item = callback_data.action, callback_data.item
@@ -189,6 +191,8 @@ def make_panel_router(*, timezone: ZoneInfo) -> Router:
                 await start_tag_cost(message, state, panel_manager, item)
             case "tariffs":
                 await start_tariff_settings(message, state, panel_manager, item)
+            case "automatic":
+                await show_automatic(message, state, automatic_accounting)
             case "settings":
                 await show_monitoring_settings(message, monitoring_settings, timezone)
 
@@ -217,6 +221,7 @@ def make_panel_router(*, timezone: ZoneInfo) -> Router:
             await message.answer("پردازش درخواست ناموفق بود. دوباره تلاش کن.")
 
     router.include_router(make_group_router())
+    router.include_router(make_automatic_router())
     router.include_router(make_tags_router())
     router.include_router(make_form_router())
     router.include_router(make_outbound_router(timezone=timezone))
