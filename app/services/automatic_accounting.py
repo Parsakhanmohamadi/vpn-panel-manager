@@ -133,7 +133,7 @@ class AutomaticAccounting:
 
     async def _claim(self, schedule: AutomaticSchedule, panel: Panel) -> AutomaticRun | None:
         assert schedule.period_start is not None
-        tag = await PanelTags(self.sessions).get(panel.tag_id) if panel.tag_id is not None else None
+        tag = await PanelTags(self.sessions).for_source(panel, schedule.source_key)
         async with self.sessions.begin() as session:
             claimed = await session.execute(update(AutomaticSchedule).where(
                 AutomaticSchedule.id == schedule.id, AutomaticSchedule.status == "active",

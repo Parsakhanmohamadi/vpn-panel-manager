@@ -12,6 +12,7 @@ from app.database.models import Payment, TelegramReportGroup, utc_now
 from app.panels.base import BasePanelAdapter
 from app.services.group_reports import GroupReports, enqueue
 from app.services.panel_manager import EditSnapshot, PanelManager
+from app.services.panel_tags import PanelTags
 from app.services.pricing import PricingInput, TariffCosts, calculate_charge, format_tomans
 from app.services.traffic_service import format_bytes
 
@@ -35,13 +36,18 @@ def _payment_lines(payment: Payment, rows: list[dict], title: str) -> list[str]:
         total = Decimal(0)
         lines = [f"{title} | شناسه {payment.id}"]
         if payment.payload["tag_name"]:
-            lines.append(f"تگ سرورها: {payment.payload['tag_name']}")
+            lines.append(f"تگ گزارش: {payment.payload['tag_name']}")
         for row in rows:
             used = sum(row["counters"].values())
             amount = calculate_charge(used, row["price"])
             total += amount
-            target = f"؛ ادمین {next(iter(row['counters']))}" if row["kind"] == "pasarguard" else ""
-            lines.append(f"• {row['name']}{target} — {format_bytes(used)} — {format_tomans(amount)}")
+            lines.append(f"• {row['name']} — {format_bytes(used)} — {format_tomans(amount)}")
+            if row["kind"] == "pasarguard":
+                names = row.get("admin_names", {})
+                for admin_id, volume in row["counters"].items():
+                    name = names.get(admin_id, admin_id)
+                    charge = calculate_charge(volume, row["price"])
+                    lines.append(f"  ◦ ادمین {name} — {format_bytes(volume)} — {format_tomans(charge)}")
         lines.append(f"مجموع تعرفهٔ {payment.payload['tariff']} — {format_tomans(total)}")
         return lines
 
@@ -69,8 +75,20 @@ class PaymentService:
                     ])
 
     @staticmethod
-    def _overlaps(payment: Payment, panel_ids: set[int]) -> bool:
-        return bool(panel_ids.intersection(row["id"] for row in payment.payload["rows"]))
+    def _targets(rows: list[dict]) -> set[tuple[int, str]]:
+        return {
+            (row["id"], target)
+            for row in rows
+            for target in (row["counters"] if row["kind"] == "pasarguard" else ("*",))
+        }
+
+    async def _validate_tag(self, tag_id: int, rows: list[dict]) -> None:
+        members = {panel.id: sources for panel, sources in await PanelTags(self.sessions).members(tag_id)}
+        if members.keys() != {row["id"] for row in rows} or any(
+            row["kind"] == "pasarguard" and members[row["id"]] != frozenset(row["counters"])
+            for row in rows
+        ):
+            raise PaymentError("پنل‌ها یا ادمین‌های این تگ تغییر کرده‌اند. گزارش تازه بگیرید.")
 
     async def publish(self, bot: Bot, actor: int, source: PricingInput, quote: TariffCosts) -> str:
         if utc_now() - source.measured_at > QUOTE_LIFETIME:
@@ -85,7 +103,7 @@ class PaymentService:
             if (not reading.counters or (panel.panel_type == "sanaei" and "-alltags-" in reading.counters)
                     or panel.panel_type not in {"sanaei", "pasarguard"}):
                 raise PaymentError("منابع دقیق یکی از پنل‌ها برای پرداخت مشخص نیست.")
-            if panel.panel_type == "pasarguard" and len(reading.counters) != 1:
+            if panel.panel_type == "pasarguard" and source.tag_id is None and len(reading.counters) != 1:
                 raise PaymentError(f"برای پنل «{panel.name}» فقط یک ادمین را در گزارش انتخاب کنید.")
             if panel.base_url in origins:
                 raise PaymentError("یک مقصد بیش از یک بار در گزارش ثبت شده است.")
@@ -94,8 +112,10 @@ class PaymentService:
             rows.append({
                 "id": panel.id, "name": panel.name, "kind": panel.panel_type, "price": line.tariff.price,
                 "created": panel.created_at.isoformat(), "updated": panel.updated_at.isoformat(),
-                "counters": reading.counters,
+                "counters": reading.counters, "admin_names": reading.admin_names or {},
             })
+        if source.tag_id is not None:
+            await self._validate_tag(source.tag_id, rows)
         backups = any(row["kind"] == "sanaei" for row in rows)
         group = await self.groups.payment_destination(bot, actor, backups=backups)
         username = (await bot.me()).username
@@ -108,12 +128,12 @@ class PaymentService:
             progress={},
         )
         async with self.sessions.begin() as session:
-            panel_ids = {row["id"] for row in rows}
+            targets = self._targets(rows)
             recent = await session.scalars(select(Payment).where(
                 Payment.status == "processing",
                 Payment.created_at >= source.measured_at - QUOTE_LIFETIME,
             ))
-            if any(self._overlaps(item, panel_ids) for item in recent):
+            if any(targets & self._targets(item.payload["rows"]) for item in recent):
                 raise PaymentError("برای یکی از این پنل‌ها پرداخت در حال اجراست. دوباره گزارش بگیرید.")
             session.add(payment)
         button = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
@@ -149,13 +169,13 @@ class PaymentService:
                 ).values(status="processing"))
                 if not result.rowcount:
                     raise PaymentError("این پرداخت منقضی شده یا قبلاً تأیید شده است.")
-                panel_ids = {row["id"] for row in payment.payload["rows"]}
+                targets = self._targets(payment.payload["rows"])
                 measured = datetime.fromisoformat(payment.payload["measured_at"])
                 other = await session.scalars(select(Payment).where(
                     Payment.id != payment.id, Payment.created_at >= measured - QUOTE_LIFETIME,
                 ))
                 for item in other:
-                    if not self._overlaps(item, panel_ids):
+                    if not targets & self._targets(item.payload["rows"]):
                         continue
                     if item.status == "pending":
                         item.status = "expired"
@@ -216,10 +236,9 @@ class PaymentService:
         completed = []
         attempted = None
         try:
-            if payment.payload["tag_id"] is not None:
-                current = await self.panels.list_panels(tag_id=payment.payload["tag_id"])
-                if {row["id"] for row in rows} != {panel.id for panel in current}:
-                    raise PaymentError("اعضای این تگ تغییر کرده‌اند. گزارش تازه بگیرید.")
+            tag_id = payment.payload["tag_id"]
+            if tag_id is not None:
+                await self._validate_tag(tag_id, rows)
             async with AsyncExitStack() as stack:
                 adapters = []
                 for row in rows:
@@ -259,6 +278,8 @@ class PaymentService:
                 for row, adapter in zip(fresh, adapters, strict=True):
                     await self._current_snapshot(row, tariff)
                     for identifier in row["counters"]:
+                        if tag_id is not None:
+                            await self._validate_tag(tag_id, fresh)
                         if deadline is not None and utc_now() > deadline:
                             raise PaymentError("مهلت بستن دقیق این دوره گذشته است.")
                         active = await self.groups.active_group()

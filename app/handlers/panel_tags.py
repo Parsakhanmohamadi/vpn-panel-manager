@@ -24,7 +24,7 @@ async def show_tags(
     rows = []
     title = "مدیریت تگ‌ها"
     if for_cost:
-        title = "تگ موردنظر را برای محاسبه هزینهٔ همهٔ سرورهای آن انتخاب کنید."
+        title = "تگ موردنظر را برای محاسبهٔ پنل‌های ثنایی و ادمین‌های پاسارگارد انتخاب کنید."
         rows.extend([action(tag.name, "cost_tag", tag.id)] for tag in shown)
     elif shown:
         title += "\n\n" + "\n".join(f"• {tag.name}" for tag in shown)

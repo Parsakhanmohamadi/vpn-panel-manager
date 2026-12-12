@@ -59,6 +59,7 @@ class BatchFlow:
     view: str = "panels"
     tag_id: int | None = None
     tag_name: str | None = None
+    tag_sources: dict[int, frozenset[str] | None] = field(default_factory=dict)
 
     @property
     def chosen(self) -> tuple[Panel, ...]:
@@ -126,16 +127,18 @@ async def start_multi_panel_report(
 
 async def start_tag_cost(message: Message, state: FSMContext, manager: PanelManager, tag_id: int) -> None:
     tag = await PanelTags(manager.sessions).get(tag_id)
-    panels = tuple(await manager.list_panels(tag_id=tag_id)) if tag is not None else ()
+    members = await PanelTags(manager.sessions).members(tag_id) if tag is not None else []
+    panels = tuple(panel for panel, _ in members)
     if not panels:
         await render(
-            message, "پنلی با این تگ برای محاسبه پیدا نشد.",
+            message, "پنل ثنایی یا ادمین پاسارگاردی با این تگ پیدا نشد.",
             menu([action("↩️ انتخاب تگ", "cost_tags")]), screen=message.message_id,
         )
         return
     flow = BatchFlow(
         panels, message.message_id, frozenset(panel.id for panel in panels),
         open_cost_on_report=True, tag_id=tag.id, tag_name=tag.name,
+        tag_sources={panel.id: sources for panel, sources in members},
     )
     await _show_setup(message, state, flow)
 
@@ -149,7 +152,11 @@ async def _show_setup(message: Message, state: FSMContext, flow: BatchFlow) -> N
         [flow.button("استفاده از پیش‌فرض همهٔ پنل‌ها", "defaults_all")],
     ]
     text = f"🖥 {_panel_label(panel)}\nپنل {flow.setup_index + 1} از {len(flow.chosen)}\nمنابع مصرف را مشخص کنید."
-    if panel.id in flow.choices:
+    tagged_admins = flow.tag_sources.get(panel.id)
+    if tagged_admins is not None:
+        text += f"\n{len(tagged_admins)} ادمینِ همین تگ در محاسبه وارد می‌شوند."
+        rows[0] = [flow.button("استفاده از ادمین‌های همین تگ", "default")]
+    if panel.id in flow.choices and tagged_admins is None:
         previous = flow.choices[panel.id]
         choice = "پیش‌فرض پنل" if previous is None else f"{len(previous)} منبع انتخاب‌شده"
         text += f"\nانتخاب فعلی: {choice}"
@@ -164,14 +171,18 @@ async def _show_setup(message: Message, state: FSMContext, flow: BatchFlow) -> N
 
 async def _show_confirmation(message: Message, state: FSMContext, flow: BatchFlow) -> None:
     flow.view = "confirm"
-    default_count = sum(flow.choices[panel.id] is None for panel in flow.chosen)
+    tag_count = sum(len(ids) for ids in flow.tag_sources.values() if ids is not None)
+    default_count = sum(
+        flow.choices[panel.id] is None and flow.tag_sources.get(panel.id) is None for panel in flow.chosen
+    )
     heading = f"تگ «{flow.tag_name}»\n" if flow.tag_id is not None else ""
     origin = action("↩️ انتخاب تگ", "cost_tags") if flow.tag_id is not None else flow.button("↩️ انتخاب پنل‌ها", "panels")
     back = [flow.button("↩️ پنل قبلی", "previous"), origin]
     await _show(
         message, state, flow,
         f"{heading}📊 {len(flow.chosen)} پنل برای خواندن آماده‌اند.\nپنل با منابع پیش‌فرض: {default_count}\n"
-        f"پنل با منابع انتخابی: {len(flow.chosen) - default_count}",
+        f"پنل با منابع انتخابی: {len(flow.chosen) - default_count}"
+        + (f"\nادمین‌های پاسارگارد با این تگ: {tag_count}" if tag_count else ""),
         [flow.button("✅ دریافت گزارش", "run")],
         back,
     )
@@ -354,7 +365,13 @@ async def _open_cost(
 ) -> None:
     assert flow.report is not None
     readings = tuple(
-        PanelConsumption(item.selection.panel, item.total_bytes, item.complete, item.error, traffic_counters(item.usage))
+        PanelConsumption(
+            item.selection.panel, item.total_bytes, item.complete, item.error, traffic_counters(item.usage),
+            admin_names=(
+                {str(sample.admin.id): source_label(sample.admin.username) for sample in item.usage.samples}
+                if isinstance(item.usage, AdminUsage) else None
+            ),
+        )
         for item in flow.report.results
     )
     flow.view = "report"
@@ -373,16 +390,21 @@ async def _collect(
 ) -> None:
     flow.screen = await render(message, "در حال دریافت حجم مصرفی پنل‌ها…", screen=flow.screen)
     if flow.tag_id is not None:
-        current = await service.traffic.panels.list_panels(tag_id=flow.tag_id)
-        current_revisions = [(panel.id, panel.created_at, panel.updated_at) for panel in current]
-        previous_revisions = [(panel.id, panel.created_at, panel.updated_at) for panel in flow.chosen]
+        manager = service.traffic.panels
+        current = await PanelTags(manager.sessions).members(flow.tag_id)
+        current_revisions = [(panel.id, panel.created_at, panel.updated_at, sources) for panel, sources in current]
+        previous_revisions = [
+            (panel.id, panel.created_at, panel.updated_at, flow.tag_sources[panel.id]) for panel in flow.chosen
+        ]
         if current_revisions != previous_revisions:
-            await start_tag_cost(message, state, service.traffic.panels, flow.tag_id)
+            await start_tag_cost(message, state, manager, flow.tag_id)
             return
     if retry and flow.report is not None:
         flow.report = await service.retry(flow.report, panel_id=panel_id, code=code)
     else:
-        selections = [TrafficSelection(panel, flow.choices[panel.id]) for panel in flow.chosen]
+        selections = [
+            TrafficSelection(panel, flow.tag_sources.get(panel.id) or flow.choices[panel.id]) for panel in flow.chosen
+        ]
         flow.report = await service.collect(selections)
     if flow.open_cost_on_report:
         await _open_cost(message, state, flow, service.traffic.panels)
@@ -422,15 +444,15 @@ async def _handle_setup(
         await _show_setup(message, state, flow)
     elif command == "back_setup":
         await _show_setup(message, state, flow)
-    elif command == "catalog" and flow.view in {"setup", "catalog_error"}:
+    elif command == "catalog" and flow.view in {"setup", "catalog_error"} and flow.tag_sources.get(flow.current.id) is None:
         await _load_catalog(message, state, flow, service)
     elif command == "default" and flow.view in {"setup", "sources", "catalog_error"}:
-        flow.choices[flow.current.id] = None
+        flow.choices[flow.current.id] = flow.tag_sources.get(flow.current.id)
         await _advance(message, state, flow)
     elif command == "keep" and flow.view == "setup" and flow.current.id in flow.choices:
         await _advance(message, state, flow)
     elif command == "defaults_all" and flow.view == "setup":
-        flow.choices.update(dict.fromkeys(flow.selected))
+        flow.choices.update({panel_id: flow.tag_sources.get(panel_id) for panel_id in flow.selected})
         flow.setup_index = len(flow.chosen) - 1
         await _show_confirmation(message, state, flow)
     elif flow.view == "sources":
