@@ -46,6 +46,7 @@ class _AdminRow(BaseModel):
     model_config = ConfigDict(strict=True)
     id: PositiveInt | None = None
     username: str
+    status: str | None = None
     used_traffic: NonNegativeInt | None = None
     lifetime_used_traffic: NonNegativeInt | None = None
     role: _Role | None = None
@@ -206,7 +207,7 @@ class PasarGuardAdapter(BasePanelAdapter):
 
     @staticmethod
     def _to_sample(row: _AdminRow, admin_id: int, retrieved_at: datetime) -> AdminTraffic:
-        return AdminTraffic(PanelAdmin(admin_id, row.username), row.used_traffic, row.lifetime_used_traffic, retrieved_at)
+        return AdminTraffic(PanelAdmin(admin_id, row.username, row.status), row.used_traffic, row.lifetime_used_traffic, retrieved_at)
 
     async def _read_admins(self, ids: tuple[int, ...] | None) -> tuple[dict[int, AdminTraffic], AdminScope]:
         current = await self._current()

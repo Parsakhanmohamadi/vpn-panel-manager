@@ -1181,6 +1181,8 @@ async def test_group_reports_persist_and_compute_midnight_totals_by_tariff(manag
     assert "Old decimal report" not in repr(bot.send_message.await_args_list)
     assert "2.79 GB" in routed[1]
     assert "2026-12-12" in routed[2] and "22.35 GB" in routed[2] and "پوشش" not in routed[2]
+    assert "میانگین ساعتی: 0.93 GB در ساعت" in routed[2]
+    assert "26,822 تومان" in routed[2] and "40,233 تومان" in routed[2]
     assert "26,822 تومان" in routed[6] and "40,233 تومان" in routed[6] and "72,000" not in routed[6]
     assert list(TOPICS)[2] == "backup" and 3 not in routed
     bot.send_message.reset_mock()
@@ -1250,7 +1252,7 @@ async def test_group_report_marks_reset_and_missed_intervals_as_incomplete(manag
     await reports.deliver(bot)
     sent = bot.send_message.await_args_list
     assert any("شمارنده یا مجموعه" in call.args[1] for call in sent if call.kwargs["message_thread_id"] == 4)
-    assert any("پوشش 0 از 8" in call.args[1] for call in sent if call.kwargs["message_thread_id"] == 2)
+    assert any("پوشش کامل: 0 از 8" in call.args[1] for call in sent if call.kwargs["message_thread_id"] == 2)
 
 
 @pytest.mark.asyncio
@@ -1454,3 +1456,51 @@ async def test_connectivity_errors_only_report_api_incompatibility_for_protocol_
     results = [await manager.check(connection) for _ in range(3)]
     assert "نسخهٔ انتخاب‌شدهٔ پنل سازگار نیست" in results[0].error
     assert [result.error for result in results[1:]] == ["timed out", "wrong password"]
+
+
+@pytest.mark.asyncio
+async def test_midnight_daily_topic_lists_active_pasarguard_admins_and_whole_panel(manager, monkeypatch):
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.database.models import TelegramReportGroup
+    from app.services.group_reports import GroupReports, REPORT_TIMEZONE, TOPICS
+    from app.services.group_traffic import AdminCounter, CounterSample
+
+    original = draft("PasarGuard")
+    panel_id = await seed(manager, replace(original, connection=replace(
+        original.connection, panel_type="pasarguard", panel_version="5.6.0",
+    )))
+    panel, _ = await manager.panel(panel_id)
+    now = datetime(2026, 12, 12, tzinfo=REPORT_TIMEZONE)
+    chat_id = -1001234567890
+    topics = dict(zip(TOPICS, range(1, 8), strict=True))
+    async with manager.sessions.begin() as session:
+        session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
+    bot = Mock(send_message=AsyncMock())
+    reports = GroupReports(manager)
+    samples = [
+        CounterSample(
+            panel, {"1": 0 if i >= 4 else i * 2**30}, admins={
+                "1": AdminCounter("Alice", "active", i * 2**30, True),
+                "2": AdminCounter("Bob", "active", i * 2 * 2**30, True),
+                "3": AdminCounter("Inactive", "disabled", i * 3 * 2**30, True),
+            }, scope=AdminScope.ALL,
+        )
+        for i in range(9)
+    ]
+    monkeypatch.setattr("app.services.group_reports.collect_samples", AsyncMock(side_effect=([row] for row in samples)))
+    for index in range(9):
+        if index == 5:
+            reports = GroupReports(manager)
+        await reports.sample(now + index * timedelta(hours=3))
+    await reports.deliver(bot)
+    messages = [call.args[1] for call in bot.send_message.await_args_list if call.kwargs["message_thread_id"] == topics["daily"]]
+    report = next(text for text in messages if "2026-12-12" in text)
+    assert "جمع کل پنل پاسارگارد" in report
+    assert "مصرف روز: 48.00 GB" in report and "میانگین ساعتی: 2.00 GB" in report and "57,600 تومان" in report
+    assert "ادمین‌های فعال: 2 | ادمین‌های قابل مشاهده: 3" in report
+    assert "Alice\n📦 مصرف روز: 8.00 GB" in report and "9,600 تومان" in report
+    assert "Bob\n📦 مصرف روز: 16.00 GB" in report and "19,200 تومان" in report
+    assert "Inactive" not in report and "پوشش کامل:" not in report

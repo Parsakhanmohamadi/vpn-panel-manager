@@ -335,3 +335,15 @@ async def test_payment_reset_addresses_exactly_one_admin_id():
             await panel.reset_payment_counter("all")
         await panel.reset_payment_counter("2")
     assert len(reset_paths) == 1
+
+
+@pytest.mark.asyncio
+async def test_pasarguard_catalog_preserves_activity_status_for_daily_reports():
+    upstream = PanelFixture()
+    upstream.records[0]["status"] = "active"
+    upstream.records[1]["status"] = "disabled"
+    async with adapter(upstream) as panel:
+        directory = await panel.get_admins()
+        report = await panel.get_admin_traffic((2, 3))
+    assert {admin.id: admin.status for admin in directory.admins} == {2: "active", 3: "disabled", 10: None}
+    assert [sample.admin.status for sample in report.samples] == ["active", "disabled"]
