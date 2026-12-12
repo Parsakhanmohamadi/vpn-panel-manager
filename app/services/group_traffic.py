@@ -191,6 +191,26 @@ def _daily_breakdown(row: dict, rates: tuple[TariffRate, ...]) -> list[str]:
     return result
 
 
+def hourly_pasarguard(title: str, sample: CounterSample, previous: dict | None) -> list[str]:
+    rows: dict = {}
+    record_pasarguard_interval(rows, sample, previous)
+    row = rows[sample.key]
+    volume = format_bytes(row["bytes"]) if row["slots"] else "ناموجود"
+    lines = [f"{title} · {_label(sample.panel.name)}", "", f"📦 مجموع مصرف پنل پاسارگارد: {volume}"]
+    if sample.admins is None:
+        return [*lines, "آمار ادمین‌ها در دسترس نیست."]
+    if row["complete_slots"] == 0:
+        lines.append("⚠️ گزارش بازه ناقص است.")
+    if sample.scope != AdminScope.ALL:
+        lines.append("🔎 دامنهٔ گزارش به ادمین‌های قابل مشاهده محدود است.")
+    if not sample.admins:
+        lines.append("ادمینی برای گزارش وجود ندارد.")
+    for admin in sorted(row["admins"].values(), key=lambda item: item["name"].casefold()):
+        used = format_bytes(admin["bytes"]) if admin["slots"] else "ناموجود"
+        lines.append(f"👤 {_label(admin['name'])} — {used}")
+    return lines
+
+
 def daily_volume(day: str, daily: dict, rated: dict[str, RatedPanel]) -> list[list[str]]:
     title = f"📊 گزارش روزانه | {day} | تهران ۰۰:۰۰ تا ۰۰:۰۰"
     reports = []

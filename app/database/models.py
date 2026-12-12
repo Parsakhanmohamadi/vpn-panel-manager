@@ -114,6 +114,10 @@ class BotSetting(Base):
     max_concurrent_requests: Mapped[int]
     failure_threshold: Mapped[int]
     display_timezone: Mapped[str]
+    hourly_report_hours: Mapped[int] = mapped_column(
+        CheckConstraint("hourly_report_hours BETWEEN 1 AND 24", name="ck_bot_settings_hourly_report_hours"),
+        server_default="3",
+    )
 
 
 class PanelMonitorState(Base):

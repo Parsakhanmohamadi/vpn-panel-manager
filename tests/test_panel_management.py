@@ -1504,3 +1504,82 @@ async def test_midnight_daily_topic_lists_active_pasarguard_admins_and_whole_pan
     assert "Alice\n📦 مصرف روز: 8.00 GB" in report and "9,600 تومان" in report
     assert "Bob\n📦 مصرف روز: 16.00 GB" in report and "19,200 تومان" in report
     assert "Inactive" not in report and "پوشش کامل:" not in report
+
+
+@pytest.mark.asyncio
+async def test_hourly_report_interval_can_be_changed_from_bot_settings(telegram, manager):
+    await telegram.text("/start")
+    await telegram.press("⚙️ تنظیمات")
+    assert "فاصلهٔ گزارش ساعتی گروه: 3 ساعت" in telegram.last.text
+    for value in ("۰", "۲۵"):
+        if value == "۰":
+            await telegram.press("تغییر فاصلهٔ گزارش ساعتی")
+        await telegram.text(value)
+        assert "بین ۱ و ۲۴" in telegram.last.text
+    await telegram.text("۲۴")
+    assert "فاصلهٔ گزارش ساعتی گروه: 24 ساعت" in telegram.last.text
+    await telegram.press("تغییر فاصلهٔ گزارش ساعتی")
+    await telegram.text("۱")
+    assert "فاصلهٔ گزارش ساعتی گروه: 1 ساعت" in telegram.last.text
+    from app.services.group_reports import GroupReports
+
+    assert await GroupReports(manager).hourly_report_hours() == 1
+
+
+@pytest.mark.asyncio
+async def test_pasarguard_hourly_details_follow_five_hour_schedule_across_midnight(manager, monkeypatch):
+    from datetime import timedelta
+    from unittest.mock import Mock
+
+    from app.config import Settings
+    from app.database.models import TelegramReportGroup
+    from app.services.group_reports import GroupReports, REPORT_TIMEZONE, TOPICS
+    from app.services.group_traffic import AdminCounter, CounterSample
+    from app.services.monitoring_settings import MonitoringSettings
+
+    original = draft("PasarGuard")
+    panel_id = await seed(manager, replace(original, connection=replace(
+        original.connection, panel_type="pasarguard", panel_version="5.6.0",
+    )))
+    panel, _ = await manager.panel(panel_id)
+    settings = MonitoringSettings(manager.sessions, Settings(_env_file=None))
+    await settings.update(hourly_report_hours=5)
+    chat_id = -1001234567890
+    topics = dict(zip(TOPICS, range(1, 8), strict=True))
+    async with manager.sessions.begin() as session:
+        session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
+    bot = Mock(send_message=AsyncMock())
+    reports = GroupReports(manager)
+    samples = [
+        CounterSample(
+            panel, {"1": 0}, admins={
+                "1": AdminCounter("Alice", "active", i * 2**30, True),
+                "2": AdminCounter("Bob", "disabled", i * 2 * 2**30, True),
+            }, scope=AdminScope.ALL,
+        )
+        for i in (0, 4, 5)
+    ]
+    collect = AsyncMock(side_effect=([row] for row in samples))
+    monkeypatch.setattr("app.services.group_reports.collect_samples", collect)
+    start = datetime(2026, 1, 1, 20, tzinfo=REPORT_TIMEZONE)
+    await reports.sample(start)
+    await reports.deliver(bot)
+    bot.send_message.reset_mock()
+
+    await reports.sample(start + timedelta(hours=4))
+    await reports.deliver(bot)
+    midnight_topics = {call.kwargs["message_thread_id"] for call in bot.send_message.await_args_list}
+    assert midnight_topics == {topics["daily"], topics["finance"]}
+    bot.send_message.reset_mock()
+
+    reports = GroupReports(manager)
+    await reports.sample(start + timedelta(hours=5))
+    await reports.sample(start + timedelta(hours=5, seconds=10))
+    await reports.deliver(bot)
+    bot.send_message.assert_awaited_once()
+    assert bot.send_message.call_args.kwargs["message_thread_id"] == topics["hourly"]
+    body = bot.send_message.call_args.args[1]
+    assert "5 ساعت" in body and "20:00 تا 2026-01-02 01:00" in body
+    assert "مجموع مصرف پنل پاسارگارد: 15.00 GB" in body
+    assert "Alice — 5.00 GB" in body and "Bob — 10.00 GB" in body
+    assert collect.await_count == 3

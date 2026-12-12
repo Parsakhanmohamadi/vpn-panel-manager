@@ -16,11 +16,13 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.models import Payment, TelegramReportGroup, TelegramReportMessage
+from app.database.models import BotSetting, Payment, TelegramReportGroup, TelegramReportMessage
 from app.services.group_traffic import (
-    INTERVAL, collect_samples, daily_cost, daily_rates, daily_volume, interval_bytes, record_interval,
+    HOURS_PER_SLOT, INTERVAL, CounterSample, collect_samples, daily_cost, daily_rates, daily_volume, hourly_pasarguard, interval_bytes,
+    record_interval,
     record_pasarguard_interval,
 )
+from app.services.monitoring_settings import DEFAULT_HOURLY_REPORT_HOURS
 from app.services.panel_manager import PanelManager
 from app.services.pricing import PricingService
 from app.services.traffic_service import format_bytes
@@ -44,9 +46,23 @@ class GroupSetupError(Exception):
     pass
 
 
-def report_boundary(now: datetime) -> datetime:
+def report_boundary(now: datetime, hours: int) -> datetime:
     local = now.astimezone(REPORT_TIMEZONE)
-    return local.replace(hour=(local.hour // 3) * 3, minute=0, second=0, microsecond=0)
+    anchor = datetime(2026, 1, 1, tzinfo=REPORT_TIMEZONE)
+    interval = timedelta(hours=hours)
+    return local - (local - anchor) % interval
+
+
+def _due(boundary: datetime, saved: dict, now: datetime) -> bool:
+    if "boundary" not in saved:
+        return now - boundary <= SAMPLE_GRACE
+    return boundary > datetime.fromisoformat(saved["boundary"])
+
+
+def _previous_snapshots(boundary: datetime, interval: timedelta, saved: dict, timely: bool) -> dict:
+    if timely and "boundary" in saved and boundary - datetime.fromisoformat(saved["boundary"]) == interval:
+        return saved["snapshots"]
+    return {}
 
 
 def enqueue(session: AsyncSession, chat_id: int, topic: str, lines: list[str]) -> None:
@@ -242,28 +258,64 @@ class GroupReports:
                 saved = await session.get(TelegramReportGroup, group.chat_id)
                 saved.topics = group.topics
 
+    async def hourly_report_hours(self) -> int:
+        async with self.sessions() as session:
+            hours = await session.scalar(select(BotSetting.hourly_report_hours).where(BotSetting.id == 1))
+        return hours if hours is not None else DEFAULT_HOURLY_REPORT_HOURS
+
     async def sample(self, now: datetime | None = None) -> None:
         generation = self._generation
         group = await self.active_group()
         if group is None:
             return
+        hours = await self.hourly_report_hours()
         now = now or datetime.now(UTC)
-        boundary = report_boundary(now)
+        daily_boundary = report_boundary(now, HOURS_PER_SLOT)
+        hourly_boundary = report_boundary(now, hours)
         previous = group.checkpoint
-        last = datetime.fromisoformat(previous["boundary"]) if previous else None
-        if last is not None and boundary <= last:
+        hourly = previous.get("hourly")
+        if hourly is None:
+            hourly = previous if hours == DEFAULT_HOURLY_REPORT_HOURS else {}
+        elif hourly.get("hours") != hours:
+            hourly = {}
+        daily_due = _due(daily_boundary, previous, now)
+        hourly_due = _due(hourly_boundary, hourly, now)
+        if not daily_due and not hourly_due:
             return
-        timely = now - boundary <= SAMPLE_GRACE
-        if not timely and last is None:
-            return
+
         started = monotonic()
         samples = await collect_samples(self.panels)
-        timely = timely and now - boundary + timedelta(seconds=monotonic() - started) <= SAMPLE_GRACE
-        snapshots = {sample.key: sample.checkpoint() for sample in samples} if timely else {}
+        captured_at = now + timedelta(seconds=monotonic() - started)
+        snapshots = {sample.key: sample.checkpoint() for sample in samples}
+        checkpoint = dict(previous)
+        pending: list[tuple[str, list[str]]] = []
+        if daily_due:
+            await self._append_daily(daily_boundary, captured_at, previous, checkpoint, snapshots, samples, pending)
+        if hourly_due:
+            self._append_hourly(hourly_boundary, hours, captured_at, hourly, checkpoint, snapshots, samples, pending)
+
+        boundary = max(at for at, due in ((daily_boundary, daily_due), (hourly_boundary, hourly_due)) if due)
+        for sample in samples:
+            if sample.issue:
+                pending.append(("errors", [f"{boundary:%Y-%m-%d %H:%M} | تهران", f"{sample.panel.name} — {sample.issue}"]))
+
+        async with self._lock, self.sessions.begin() as session:
+            current = await session.get(TelegramReportGroup, group.chat_id)
+            if generation != self._generation or current is None or not current.active or current.checkpoint != previous:
+                return
+            current.checkpoint = checkpoint
+            for topic, lines in pending:
+                enqueue(session, group.chat_id, topic, lines)
+
+    async def _append_daily(
+        self, boundary: datetime, captured_at: datetime, previous: dict, checkpoint: dict,
+        snapshots: dict, samples: list[CounterSample], pending: list[tuple[str, list[str]]],
+    ) -> None:
         daily = deepcopy(previous.get("daily", {}))
         old_day = previous.get("day")
         closing_day = (boundary - timedelta(seconds=1)).date().isoformat()
-        pending: list[tuple[str, list[str]]] = []
+        timely = captured_at - boundary <= SAMPLE_GRACE
+        before = _previous_snapshots(boundary, INTERVAL, previous, timely)
         pricing = PricingService(self.panels)
 
         async def close_day(day: str) -> None:
@@ -278,44 +330,51 @@ class GroupReports:
         if old_day and old_day != closing_day:
             await close_day(old_day)
             daily = {}
-        window = [f"گزارش ساعتی | {boundary:%Y-%m-%d %H:%M} | تهران", "مصرف بازهٔ سه‌ساعته"]
-        consecutive = last is not None and boundary - last == INTERVAL
         for sample in samples:
-            used = None
-            before = previous["snapshots"].get(sample.key) if consecutive and timely else None
-            if before is not None:
-                used = interval_bytes(before, snapshots[sample.key])
+            previous_sample = before.get(sample.key)
             if sample.panel.panel_type == "pasarguard":
-                record_pasarguard_interval(daily, sample, before)
-            else:
-                record_interval(daily, sample.key, sample.panel.name, used)
-            amount = "ناموجود" if used is None else format_bytes(used)
-            window.append(f"• {sample.panel.name} — {amount}")
-            if sample.issue:
-                pending.append(("errors", [f"{boundary:%Y-%m-%d %H:%M} | تهران", f"{sample.panel.name} — {sample.issue}"]))
-            elif consecutive and timely and used is None and previous["snapshots"].get(sample.key, {}).get("counters"):
+                record_pasarguard_interval(daily, sample, previous_sample)
+                continue
+            used = interval_bytes(previous_sample, snapshots[sample.key])
+            record_interval(daily, sample.key, sample.panel.name, used)
+            if not sample.issue and used is None and previous_sample and previous_sample.get("counters"):
                 pending.append(("errors", [
                     f"{boundary:%Y-%m-%d %H:%M} | تهران",
                     f"{sample.panel.name} — شمارنده یا مجموعهٔ منابع بین دو نمونه تغییر کرده است.",
                 ]))
-        if not samples:
-            window.append("پنلی برای گزارش وجود ندارد.")
-        if not timely:
-            window.append("نمونه‌برداری این بازه به‌موقع انجام نشد.")
-        pending.append(("hourly", window))
         if boundary.hour == 0:
             await close_day(closing_day)
             daily, closing_day = {}, None
+        checkpoint.update(boundary=boundary.isoformat(), snapshots=snapshots if timely else {}, daily=daily, day=closing_day)
 
-        async with self._lock, self.sessions.begin() as session:
-            current = await session.get(TelegramReportGroup, group.chat_id)
-            if generation != self._generation or current is None or not current.active or current.checkpoint != previous:
-                return
-            current.checkpoint = {
-                "boundary": boundary.isoformat(), "snapshots": snapshots, "daily": daily, "day": closing_day,
-            }
-            for topic, lines in pending:
-                enqueue(session, group.chat_id, topic, lines)
+    @staticmethod
+    def _append_hourly(
+        boundary: datetime, hours: int, captured_at: datetime, previous: dict, checkpoint: dict,
+        snapshots: dict, samples: list[CounterSample], pending: list[tuple[str, list[str]]],
+    ) -> None:
+        interval = timedelta(hours=hours)
+        start = boundary - interval
+        timely = captured_at - boundary <= SAMPLE_GRACE
+        before = _previous_snapshots(boundary, interval, previous, timely)
+        title = f"📊 گزارش ساعتی | {hours} ساعت | {start:%Y-%m-%d %H:%M} تا {boundary:%Y-%m-%d %H:%M} | تهران"
+        window = [title]
+        for sample in samples:
+            previous_sample = before.get(sample.key)
+            if sample.panel.panel_type == "pasarguard":
+                pending.append(("hourly", hourly_pasarguard(title, sample, previous_sample)))
+                continue
+            used = interval_bytes(previous_sample, snapshots[sample.key])
+            amount = "ناموجود" if used is None else format_bytes(used)
+            window.append(f"• {sample.panel.name} — {amount}")
+        if not timely:
+            window.append("نمونه‌برداری این بازه به‌موقع انجام نشد.")
+        if not samples:
+            window.append("پنلی برای گزارش وجود ندارد.")
+        if len(window) > 1:
+            pending.append(("hourly", window))
+        checkpoint["hourly"] = {
+            "hours": hours, "boundary": boundary.isoformat(), "snapshots": snapshots if timely else {},
+        }
 
     async def _sample_periodically(self) -> None:
         while True:
