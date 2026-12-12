@@ -199,7 +199,7 @@ class GroupReports:
             queue = TelegramReportMessage
             ranks = select(
                 queue.id, func.row_number().over(partition_by=queue.topic, order_by=queue.id).label("rank"),
-            ).where(queue.chat_id == group.chat_id).subquery()
+            ).where(queue.chat_id == group.chat_id, queue.topic.in_(tuple(TOPICS))).subquery()
             messages = list(await session.scalars(
                 select(queue).join(ranks, ranks.c.id == queue.id).where(ranks.c.rank <= 6).order_by(queue.id)
             ))

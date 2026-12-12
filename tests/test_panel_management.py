@@ -325,8 +325,8 @@ async def test_outbound_report_saves_defaults_and_refresh_keeps_a_partial_select
         sources = await session.scalars(select(TrafficSource).where(TrafficSource.panel_id == panel_id))
         assert {item.source_identifier for item in sources} == {"proxy", "idle"}
     await telegram.press("📊 مشاهده گزارش")
-    assert "مجموع مصرف انتخاب‌شده: 1.00 GB" in telegram.last.text
-    assert "آپلود: 0.75 GB | دانلود: 0.25 GB" in telegram.last.text
+    assert "مجموع مصرف انتخاب‌شده: 0.93 GB" in telegram.last.text
+    assert "آپلود: 0.70 GB | دانلود: 0.23 GB" in telegram.last.text
     assert "direct" not in telegram.last.text
     await telegram.press("✖️ لغو")
     await telegram.press("📊 حجم مصرفی")
@@ -368,7 +368,7 @@ async def test_outbound_selector_paginates_long_tags_and_uses_opaque_callback_da
     assert "outbound-" not in button.callback_data
     await telegram.callback(button.callback_data)
     await telegram.press("📊 مشاهده گزارش")
-    assert "مجموع مصرف انتخاب‌شده: 2.00 GB" in telegram.last.text
+    assert "مجموع مصرف انتخاب‌شده: 1.86 GB" in telegram.last.text
     assert "↩️ جزئیات پنل" in [button.text for row in telegram.last.reply_markup.inline_keyboard for button in row]
     await telegram.press("↩️ جزئیات پنل")
     assert str(panel_id) in telegram.button("📊 مصرف")
@@ -488,12 +488,12 @@ async def test_admin_select_all_across_pages_uses_ids_and_stores_defaults(telegr
         }
     await telegram.press("✅ تأیید انتخاب")
     assert upstream.requests == [tuple(range(1, 9))]
-    assert "مجموع مصرف انتخاب‌شده: 8.00 GB" in telegram.last.text
+    assert "مجموع مصرف انتخاب‌شده: 7.45 GB" in telegram.last.text
     assert "900.00 GB" not in telegram.last.text
     assert "👤 admin-1" in telegram.last.text and "admin-8" not in telegram.last.text
     await telegram.press("بعدی ▶️")
     assert "👤 admin-8" in telegram.last.text
-    assert "مجموع مصرف انتخاب‌شده: 8.00 GB" in telegram.last.text
+    assert "مجموع مصرف انتخاب‌شده: 7.45 GB" in telegram.last.text
 
 
 @pytest.mark.asyncio
@@ -508,7 +508,7 @@ async def test_admin_refresh_keeps_ids_and_reports_removed_or_missing_metrics(te
     await telegram.press("📊 مصرف")
     await telegram.press("انتخاب همه")
     await telegram.press("✅ تأیید انتخاب")
-    assert "مجموع مصرف ادمین‌های دارای آمار: 3.00 GB" in telegram.last.text
+    assert "مجموع مصرف ادمین‌های دارای آمار: 2.79 GB" in telegram.last.text
     assert "مصرف جاری: در دسترس نیست" in telegram.last.text
     upstream.set(1, "new-name", 0)
     del upstream.rows[2]
@@ -545,7 +545,7 @@ async def test_admin_defaults_revalidation_and_direct_report_for_current_account
     assert telegram.button("☑️ current-admin")
     await telegram.press("📊 گزارش همین ادمین")
     assert upstream.requests == [(1,)]
-    assert "4.00 GB" in telegram.last.text
+    assert "3.73 GB" in telegram.last.text
     await telegram.press("↩️ بازگشت به انتخاب")
     await telegram.press("💾 ذخیره پیش‌فرض")
     assert "پیش‌فرض این پنل به‌روز شد" in telegram.last.text
@@ -587,7 +587,7 @@ async def test_admin_can_select_only_some_of_the_visible_accounts(telegram, mana
     await telegram.press("⬜ account-3")
     await telegram.press("✅ تأیید انتخاب")
     assert upstream.requests == [(1, 3)]
-    assert "مجموع مصرف انتخاب‌شده: 4.00 GB" in telegram.last.text
+    assert "مجموع مصرف انتخاب‌شده: 3.73 GB" in telegram.last.text
     assert "account-2" not in telegram.last.text
 
 
@@ -635,14 +635,14 @@ async def test_mixed_report_keeps_independent_choices_and_retries_only_the_faile
     await telegram.press("✅ دریافت گزارش")
 
     assert "گزارش ناقص" in telegram.last.text
-    assert "مجموع مصرف پنل‌های دارای اطلاعات معتبر: 1.00 GB" in telegram.last.text
+    assert "مجموع مصرف پنل‌های دارای اطلاعات معتبر: 0.93 GB" in telegram.last.text
     assert "🔴 ناموفق: 1" in telegram.last.text
     assert calls == {"sanaei": 2, "pasar": 1}
 
     await telegram.press("تلاش دوباره برای موارد ناموفق یا ناقص")
     assert calls == {"sanaei": 2, "pasar": 2}
     assert upstream.requests == [(2,)]
-    assert "مجموع مصرف: 3.00 GB" in telegram.last.text
+    assert "مجموع مصرف: 2.79 GB" in telegram.last.text
     assert "🟢 کامل: 2" in telegram.last.text
     await telegram.press("📋 Pasar")
     assert "👤 chosen-admin" in telegram.last.text
@@ -651,7 +651,7 @@ async def test_mixed_report_keeps_independent_choices_and_retries_only_the_faile
     await telegram.press("🔄 به‌روزرسانی گزارش")
     assert calls == {"sanaei": 3, "pasar": 3}
     assert upstream.requests == [(2,), (2,)]
-    assert "مجموع مصرف: 3.00 GB" in telegram.last.text
+    assert "مجموع مصرف: 2.79 GB" in telegram.last.text
 
 
 @pytest.mark.asyncio
@@ -688,7 +688,7 @@ async def test_all_panels_report_uses_fresh_code_only_for_the_challenged_panel(t
     await telegram.press("🔐 ورود کد")
     await telegram.text("۱۲۳۴۵۶")
     assert reads == ["https://panel.example/custom/", "https://two-factor.example/"]
-    assert "مجموع مصرف: 2.00 GB" in telegram.last.text
+    assert "مجموع مصرف: 1.86 GB" in telegram.last.text
     assert sum(isinstance(method, DeleteMessage) for method in telegram.events) == 1
 
 
@@ -771,14 +771,14 @@ async def test_custom_admin_choices_are_independent_and_survive_return_to_panel_
     await telegram.press("✅ تأیید منابع این پنل")
     await telegram.press("✅ دریافت گزارش")
     assert set(upstream.requests) == {(1,), (2,)}
-    assert "مجموع مصرف: 4.00 GB" in telegram.last.text
+    assert "مجموع مصرف: 3.73 GB" in telegram.last.text
     await telegram.press("↩️ بازگشت به انتخاب پنل‌ها")
     await telegram.press("✅ تأیید و ادامه")
     await telegram.press("ادامه با انتخاب فعلی")
     await telegram.press("ادامه با انتخاب فعلی")
     await telegram.press("✅ دریافت گزارش")
     assert upstream.requests.count((1,)) == upstream.requests.count((2,)) == 2
-    assert "مجموع مصرف: 4.00 GB" in telegram.last.text
+    assert "مجموع مصرف: 3.73 GB" in telegram.last.text
 
 
 @pytest.mark.asyncio
@@ -809,18 +809,18 @@ async def test_tariff_menu_edits_name_and_price_and_cost_returns_to_outbound_rep
     assert telegram.button("تعرفه دوم | 2,000 تومان / GB")
     assert len(telegram.last.reply_markup.inline_keyboard) == 4
     await telegram.press("همهٔ تعرفه‌های فعال")
-    assert "مجموع هزینه شبانه: 1,500 تومان" in telegram.last.text
-    assert "مجموع هزینه تعرفه دوم: 2,500 تومان" in telegram.last.text
+    assert "مجموع هزینه شبانه: 1,397 تومان" in telegram.last.text
+    assert "مجموع هزینه تعرفه دوم: 2,328 تومان" in telegram.last.text
     assert "تعرفه سوم" not in telegram.last.text
     await telegram.press("↩️ بازگشت به گزارش مصرف")
-    assert "مجموع مصرف انتخاب‌شده: 1.25 GB" in telegram.last.text
+    assert "مجموع مصرف انتخاب‌شده: 1.16 GB" in telegram.last.text
     await telegram.press("💰 محاسبه هزینه")
     await telegram.press("شبانه | 1,200 تومان / GB")
-    assert "مجموع هزینه شبانه: 1,500 تومان" in telegram.last.text
+    assert "مجموع هزینه شبانه: 1,397 تومان" in telegram.last.text
 
 
 @pytest.mark.asyncio
-async def test_admin_cost_from_main_menu_uses_decimal_gigabytes(telegram, manager, monkeypatch):
+async def test_admin_cost_from_main_menu_matches_dashboard_gigabytes(telegram, manager, monkeypatch):
     await seed(manager, pasar_draft())
     upstream = MockAdminReports(monkeypatch)
     upstream.set(1, "account", 1024**3, 70 * 1024**3)
@@ -830,8 +830,8 @@ async def test_admin_cost_from_main_menu_uses_decimal_gigabytes(telegram, manage
     await telegram.press("Pasar | پاسارگارد")
     await telegram.press("📊 گزارش همین ادمین")
     await telegram.press("تعرفه اول | 1,200 تومان / GB")
-    assert "مصرف: 1.07 GB" in telegram.last.text
-    assert "مجموع هزینه تعرفه اول: 1,288 تومان" in telegram.last.text
+    assert "مصرف: 1.00 GB" in telegram.last.text
+    assert "مجموع هزینه تعرفه اول: 1,200 تومان" in telegram.last.text
     assert "70.00" not in telegram.last.text
 
 
@@ -862,13 +862,13 @@ async def test_multi_panel_cost_uses_own_prices_and_marks_missing_traffic_and_ra
     await telegram.press("✅ دریافت گزارش")
     await telegram.press("💰 محاسبه هزینه")
     await telegram.press("تعرفه اول")
-    assert "مجموع ناقص تعرفه اول: 500,000 تومان" in telegram.last.text
-    assert "هزینه: 200,000 تومان" in telegram.last.text
-    assert "هزینه: 300,000 تومان" in telegram.last.text
+    assert "مجموع ناقص تعرفه اول: 465,661 تومان" in telegram.last.text
+    assert "هزینه: 186,265 تومان" in telegram.last.text
+    assert "هزینه: 279,397 تومان" in telegram.last.text
     assert "این تعرفه برای پنل فعال نیست" in telegram.last.text
     assert "پنل موقتاً در دسترس نیست" in telegram.last.text
     await telegram.press("↩️ بازگشت به گزارش مصرف")
-    assert "مجموع مصرف پنل‌های دارای اطلاعات معتبر: 325.00 GB" in telegram.last.text
+    assert "مجموع مصرف پنل‌های دارای اطلاعات معتبر: 302.68 GB" in telegram.last.text
 
 
 @pytest.mark.asyncio
@@ -906,7 +906,7 @@ async def test_cost_menu_with_no_active_tariff_returns_to_the_same_usage_report(
     assert "تعرفهٔ فعالی ثبت نشده است" in telegram.last.text
     assert len(telegram.last.reply_markup.inline_keyboard) == 1
     await telegram.press("↩️ بازگشت به گزارش مصرف")
-    assert "مجموع مصرف انتخاب‌شده: 1.00 GB" in telegram.last.text
+    assert "مجموع مصرف انتخاب‌شده: 0.93 GB" in telegram.last.text
 
 
 @pytest.mark.asyncio
@@ -924,10 +924,10 @@ async def test_default_outbound_report_includes_direct_block_and_new_counters(te
     for tag in ("direct", "block", "proxy"):
         assert telegram.button(f"☑️ {tag}")
     await telegram.press("📊 مشاهده گزارش")
-    assert "مجموع مصرف انتخاب‌شده: 3.00 GB" in telegram.last.text
+    assert "مجموع مصرف انتخاب‌شده: 2.79 GB" in telegram.last.text
     readings.append(sample("new", 10**9, 0))
     await telegram.press("🔄 به‌روزرسانی گزارش")
-    assert "مجموع مصرف انتخاب‌شده: 4.00 GB" in telegram.last.text
+    assert "مجموع مصرف انتخاب‌شده: 3.73 GB" in telegram.last.text
 
 
 @pytest.mark.asyncio
@@ -1139,6 +1139,7 @@ async def test_group_reports_persist_and_compute_midnight_totals_by_tariff(manag
     from aiogram.exceptions import TelegramNetworkError
     from aiogram.methods import SendMessage
 
+    from app.database.models import TelegramReportMessage
     from app.services.group_reports import GroupReports, REPORT_TIMEZONE, TOPICS
     from app.services.group_traffic import CounterSample
 
@@ -1153,6 +1154,8 @@ async def test_group_reports_persist_and_compute_midnight_totals_by_tariff(manag
                send_message=AsyncMock())
     reports = GroupReports(manager)
     await reports.connect(bot, group_id, 101)
+    async with manager.sessions.begin() as session:
+        session.add(TelegramReportMessage(chat_id=group_id, topic="legacy_daily", body="Old decimal report"))
     midnight = datetime(2026, 12, 12, tzinfo=REPORT_TIMEZONE)
     counts = [CounterSample(panel, {"one": i * 1_000_000_000, "two": i * 2_000_000_000}) for i in range(9)]
     collect = AsyncMock(side_effect=([sample] for sample in counts))
@@ -1175,9 +1178,10 @@ async def test_group_reports_persist_and_compute_midnight_totals_by_tariff(manag
     await reports.deliver(bot)
     routed = {call.kwargs["message_thread_id"]: call.args[1] for call in bot.send_message.await_args_list}
     assert collect.await_count == 9
-    assert "3.00 GB" in routed[1]
-    assert "2026-12-12" in routed[2] and "24.00 GB" in routed[2] and "پوشش" not in routed[2]
-    assert "28,800 تومان" in routed[6] and "43,200 تومان" in routed[6] and "72,000" not in routed[6]
+    assert "Old decimal report" not in repr(bot.send_message.await_args_list)
+    assert "2.79 GB" in routed[1]
+    assert "2026-12-12" in routed[2] and "22.35 GB" in routed[2] and "پوشش" not in routed[2]
+    assert "26,822 تومان" in routed[6] and "40,233 تومان" in routed[6] and "72,000" not in routed[6]
     assert list(TOPICS)[2] == "backup" and 3 not in routed
     bot.send_message.reset_mock()
     await reports.deliver(bot)
@@ -1344,7 +1348,7 @@ async def test_payment_backs_up_before_reset_and_never_resets_unselected_sources
     )))
     p1, _ = await manager.panel(sanaei)
     p2, _ = await manager.panel(pg)
-    outbounds = (OutboundTraffic("chosen", 1, 2, 3, now), OutboundTraffic("untouched", 3, 5, 8, now))
+    outbounds = (OutboundTraffic("chosen", 2**29, 2**29, 2**30, now), OutboundTraffic("untouched", 3, 5, 8, now))
     events = []
 
     async def send_backup(*args, **kwargs):
@@ -1361,7 +1365,7 @@ async def test_payment_backs_up_before_reset_and_never_resets_unselected_sources
     monkeypatch.setattr(MockAdapter, "download_backup", AsyncMock(return_value=(b"backup", "db")), raising=False)
     monkeypatch.setattr(MockAdapter, "get_outbound_traffic", AsyncMock(return_value=outbounds), raising=False)
     monkeypatch.setattr(MockAdapter, "get_admin_traffic", AsyncMock(return_value=AdminTrafficReport(
-        (AdminTraffic(PanelAdmin(2, "admin"), 10, 100, now),), (), AdminScope.ALL,
+        (AdminTraffic(PanelAdmin(2, "admin"), 2**31, 100 * 2**30, now),), (), AdminScope.ALL,
     )), raising=False)
     monkeypatch.setattr(MockAdapter, "reset_payment_counter", reset, raising=False)
 
@@ -1375,11 +1379,14 @@ async def test_payment_backs_up_before_reset_and_never_resets_unselected_sources
                send_document=AsyncMock(side_effect=send_backup), send_message=AsyncMock(side_effect=send_message))
     payments = PaymentService(manager, GroupReports(manager))
     source = PricingInput((
-        PanelConsumption(p1, 3, True, counters={"chosen": 3}),
-        PanelConsumption(p2, 10, True, counters={"2": 10}),
+        PanelConsumption(p1, 2**30, True, counters={"chosen": 2**30}),
+        PanelConsumption(p2, 2**31, True, counters={"2": 2**31}),
     ), now)
     quote = price_report(await PricingService(manager).rates_for(source.readings), 1)
     payment_id = await payments.publish(bot, 101, source, quote)
+    assert "1.00 GB — 1,200 تومان" in events[0][2]
+    assert "2.00 GB — 2,400 تومان" in events[0][2]
+    assert "مجموع تعرفهٔ 1 — 3,600 تومان" in events[0][2]
     with pytest.raises(PaymentError):
         await payments.execute(bot, 202, payment_id)
     if backup_fails:
@@ -1392,6 +1399,7 @@ async def test_payment_backs_up_before_reset_and_never_resets_unselected_sources
         assert [event[0] for event in events] == ["message", "backup", "message", "reset", "reset", "message"]
         assert events[1] == ("backup", topics["backup"])
         assert events[2][1] == topics["payments"]
+        assert "مجموع تعرفهٔ 1 — 3,600 تومان" in events[2][2]
         assert events[3:5] == [
             ("reset", p1.base_url, "chosen"), ("reset", p2.base_url, "2"),
         ]

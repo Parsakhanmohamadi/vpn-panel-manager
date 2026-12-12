@@ -13,7 +13,8 @@ from app.panels.base import (
 from app.services.panel_manager import Connection, PanelChanged, PanelManager
 
 
-BYTES_PER_GB = 1_000_000_000
+# Match the GB display used by the Sanaei and PasarGuard dashboards.
+BYTES_PER_GB = 1024**3
 
 
 def format_bytes(value: int) -> str:

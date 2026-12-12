@@ -60,7 +60,7 @@ def test_migration_creates_expected_schema_and_detects_no_drift(tmp_path):
             "alembic_version", "panels", "tariffs", "traffic_sources", "bot_settings", "panel_monitor_states",
             "telegram_report_groups", "telegram_report_messages", "panel_tags", "payments",
         }
-        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0004",)
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0005",)
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
 
 
@@ -124,3 +124,31 @@ async def test_encrypted_credentials_and_utc_survive_restart_with_cascading_dele
                 session.add(Tariff(panel_id=panel_id, tariff_number=1, tariff_name="Orphan", price_per_gb=500))
     finally:
         await engine.dispose()
+
+
+def test_dashboard_unit_migration_retires_pending_amounts_without_changing_counters(tmp_path):
+    db_path = tmp_path / "panel.sqlite3"
+    command.upgrade(migration_config(db_path), "0004")
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("INSERT INTO bot_settings VALUES (1, 60, 1, 'decimal', 12.0, 3, 'UTC', 2)")
+        connection.execute(
+            "INSERT INTO telegram_report_groups VALUES (-100, 1, '{}', ?)",
+            ('{"bytes": 1073741824}',),
+        )
+        connection.executemany(
+            "INSERT INTO telegram_report_messages (chat_id, topic, body) VALUES (-100, ?, ?)",
+            [("daily", "1.07 GB"), ("finance", "1,288"), ("errors", "Connection failed")],
+        )
+        connection.executemany(
+            "INSERT INTO payments (id, actor_id, chat_id, status, created_at, payload, progress) "
+            "VALUES (?, 101, -100, ?, '2026-12-10', '{}', '{}')",
+            [("old-quote", "pending"), ("settled", "complete")],
+        )
+    upgrade_database(db_path)
+    with sqlite3.connect(db_path) as connection:
+        assert connection.execute("SELECT traffic_unit_mode FROM bot_settings").fetchone() == ("binary",)
+        assert connection.execute("SELECT checkpoint FROM telegram_report_groups").fetchone() == ('{"bytes": 1073741824}',)
+        assert dict(connection.execute("SELECT id, status FROM payments")) == {"old-quote": "expired", "settled": "complete"}
+        assert dict(connection.execute("SELECT topic, body FROM telegram_report_messages")) == {
+            "legacy_daily": "1.07 GB", "legacy_finance": "1,288", "errors": "Connection failed",
+        }
