@@ -22,9 +22,10 @@ async def show_group(message: Message, group_reports: GroupReports, *, notice: s
         text += "\n\nگروهی برای دریافت گزارش‌ها متصل نیست."
         button = group_button("اتصال گروه", "setup")
     else:
+        hours = await group_reports.hourly_report_hours()
         text += (
             f"\n\nشناسهٔ گروه: {group.chat_id}"
-            "\nگزارش مصرف هر سه ساعت و گزارش روزانه و مالی در نیمه‌شب به وقت تهران ارسال می‌شوند."
+            f"\nگزارش مصرف هر {hours} ساعت و گزارش روزانه و مالی در نیمه‌شب به وقت تهران ارسال می‌شوند."
         )
         button = group_button("قطع اتصال", "disconnect", group.chat_id)
     if notice:

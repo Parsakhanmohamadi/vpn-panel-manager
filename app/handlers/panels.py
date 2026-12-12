@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.handlers.admin_traffic import make_admin_traffic_router, start_admin_report
 from app.handlers.group_reports import make_group_router
-from app.handlers.monitoring_settings import make_monitoring_settings_router, show_monitoring_settings
+from app.handlers.monitoring_settings import SETTING_ACTIONS, make_monitoring_settings_router, show_monitoring_settings
 from app.handlers.multi_panel_traffic import make_multi_panel_router, start_multi_panel_report, start_tag_cost
 from app.handlers.outbound_traffic import make_outbound_router, start_outbound_report
 from app.handlers.panel_form import PanelForm, make_form_router, panel_label, show_step, start_manual_code
@@ -114,7 +114,7 @@ def make_panel_router(*, timezone: ZoneInfo) -> Router:
         await state.clear()
         await _show_list(message, panel_manager, 0, timezone, notice="پنل از فهرست محلی ربات حذف شد.")
 
-    @router.callback_query(PanelAction.filter(~F.action.in_({"monitor_notifications", "monitor_interval", "monitor_threshold"})))
+    @router.callback_query(PanelAction.filter(~F.action.in_(SETTING_ACTIONS)))
     async def panel_action(
         callback: CallbackQuery, callback_data: PanelAction, state: FSMContext, panel_manager: PanelManager,
         monitoring_settings: MonitoringSettings,
