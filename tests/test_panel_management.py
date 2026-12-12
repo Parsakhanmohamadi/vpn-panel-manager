@@ -326,7 +326,7 @@ async def test_outbound_report_saves_defaults_and_refresh_keeps_a_partial_select
         assert {item.source_identifier for item in sources} == {"proxy", "idle"}
     await telegram.press("📊 مشاهده گزارش")
     assert "مجموع مصرف انتخاب‌شده: 0.93 GB" in telegram.last.text
-    assert "آپلود: 0.70 GB | دانلود: 0.23 GB" in telegram.last.text
+    assert "آپلود: 0.70 GB\nدانلود: 0.23 GB" in telegram.last.text
     assert "direct" not in telegram.last.text
     await telegram.press("✖️ لغو")
     await telegram.press("📊 حجم مصرفی")
@@ -490,9 +490,10 @@ async def test_admin_select_all_across_pages_uses_ids_and_stores_defaults(telegr
     assert upstream.requests == [tuple(range(1, 9))]
     assert "مجموع مصرف انتخاب‌شده: 7.45 GB" in telegram.last.text
     assert "900.00 GB" not in telegram.last.text
-    assert "👤 admin-1" in telegram.last.text and "admin-8" not in telegram.last.text
+    assert "▸ admin-1" in telegram.last.text and "admin-8" not in telegram.last.text
+    assert "صفحهٔ 1 از 2" in telegram.last.text
     await telegram.press("بعدی ▶️")
-    assert "👤 admin-8" in telegram.last.text
+    assert "▸ admin-8" in telegram.last.text
     assert "مجموع مصرف انتخاب‌شده: 7.45 GB" in telegram.last.text
 
 
@@ -517,7 +518,7 @@ async def test_admin_refresh_keeps_ids_and_reports_removed_or_missing_metrics(te
     assert upstream.requests == [(1, 2, 3), (1, 2, 3)]
     assert "دامنهٔ دسترسی محدود است" in telegram.last.text
     assert "گزارش ناقص" in telegram.last.text
-    assert "👤 new-name" in telegram.last.text and "former-name" not in telegram.last.text
+    assert "▸ new-name" in telegram.last.text and "former-name" not in telegram.last.text
     assert "شناسهٔ 2" in telegram.last.text
     assert "مجموع مصرف ادمین‌های دارای آمار: 0.00 GB" in telegram.last.text
     upstream.set(1, "new-name", None)
@@ -636,16 +637,16 @@ async def test_mixed_report_keeps_independent_choices_and_retries_only_the_faile
 
     assert "گزارش ناقص" in telegram.last.text
     assert "مجموع مصرف پنل‌های دارای اطلاعات معتبر: 0.93 GB" in telegram.last.text
-    assert "🔴 ناموفق: 1" in telegram.last.text
+    assert "ناموفق 1" in telegram.last.text
     assert calls == {"sanaei": 2, "pasar": 1}
 
     await telegram.press("تلاش دوباره برای موارد ناموفق یا ناقص")
     assert calls == {"sanaei": 2, "pasar": 2}
     assert upstream.requests == [(2,)]
     assert "مجموع مصرف: 2.79 GB" in telegram.last.text
-    assert "🟢 کامل: 2" in telegram.last.text
+    assert "کامل 2" in telegram.last.text
     await telegram.press("📋 Pasar")
-    assert "👤 chosen-admin" in telegram.last.text
+    assert "▸ chosen-admin" in telegram.last.text
     assert "unselected-admin" not in telegram.last.text and "900.00 GB" not in telegram.last.text
     await telegram.press("↩️ گزارش مجموع")
     await telegram.press("🔄 به‌روزرسانی گزارش")
@@ -1180,6 +1181,8 @@ async def test_group_reports_persist_and_compute_midnight_totals_by_tariff(manag
     assert collect.await_count == 9
     assert "Old decimal report" not in repr(bot.send_message.await_args_list)
     assert "2.79 GB" in routed[1]
+    assert routed[1].startswith("📊 گزارش ساعتی")
+    assert "\n\n▸ مصرف پنل‌های ثنایی" in routed[1]
     assert "2026-12-12" in routed[2] and "22.35 GB" in routed[2] and "پوشش" not in routed[2]
     assert "میانگین ساعتی: 0.93 GB در ساعت" in routed[2]
     assert "26,822 تومان" in routed[2] and "40,233 تومان" in routed[2]
@@ -1617,10 +1620,10 @@ async def test_midnight_daily_topic_lists_active_pasarguard_admins_and_whole_pan
         await reports.sample(now + index * timedelta(hours=3))
     await reports.deliver(bot)
     messages = [call.args[1] for call in bot.send_message.await_args_list if call.kwargs["message_thread_id"] == topics["daily"]]
-    report = next(text for text in messages if "2026-12-12" in text)
+    report = next(text for text in messages if "بازهٔ تهران • 2026-12-12 00:00" in text)
     assert "جمع کل پنل پاسارگارد" in report
     assert "مصرف روز: 48.00 GB" in report and "میانگین ساعتی: 2.00 GB" in report and "57,600 تومان" in report
-    assert "ادمین‌های فعال: 2 | ادمین‌های قابل مشاهده: 3" in report
+    assert "ادمین‌های فعال: 2 • ادمین‌های قابل مشاهده: 3" in report
     assert "Alice\n📦 مصرف روز: 8.00 GB" in report and "9,600 تومان" in report
     assert "Bob\n📦 مصرف روز: 16.00 GB" in report and "19,200 تومان" in report
     assert "Inactive" not in report and "پوشش کامل:" not in report
@@ -1800,7 +1803,7 @@ async def test_automatic_schedule_bills_period_bytes_resets_exact_sources_and_ro
         assert post.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == f"pcheck:{entry.id}"
         assert events == ["backup", "proxy", "direct", "2"]
         assert [run.status for run in runs] == ["complete", "complete"]
-        assert "جمع مصرف: 7.00 GB | جمع هزینه: 8,400 تومان" in text
+        assert "جمع مصرف: 7.00 GB\nجمع هزینه: 8,400 تومان" in text
         values.update(proxy=1 << 30, direct=2 << 30)
         moment[0] += timedelta(days=1)
         await service.tick(bot)

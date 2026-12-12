@@ -9,6 +9,7 @@ from aiogram.types import CallbackQuery, Message
 from app.handlers.panel_ui import answer_callback, render
 from app.keyboards.panels import PanelAction, action, menu
 from app.services.group_reports import GroupReports
+from app.services.report_layout import report_section
 from app.services.monitoring_settings import MonitoringSettings
 
 
@@ -38,10 +39,10 @@ async def show_monitoring_settings(
     toggle = "غیرفعال‌کردن هشدارها" if options.notifications_enabled else "فعال‌کردن هشدارها"
     await render(
         message,
-        f"⚙️ تنظیمات پایش\n\n"
+        f"⚙️ تنظیمات پایش\n\n{report_section('اتصال پنل‌ها')}\n"
         f"فاصلهٔ بررسی: {options.interval} ثانیه\n"
         f"تعداد خطاهای متوالی برای هشدار: {options.failure_threshold}\n"
-        f"هشدار تغییر وضعیت: {status}\n"
+        f"هشدار تغییر وضعیت: {status}\n\n{report_section('گزارش‌ها')}\n"
         f"فاصلهٔ گزارش ساعتی گروه: {options.hourly_report_hours} ساعت\n"
         f"منطقهٔ زمانی نمایش: {timezone.key}\nمبنای مصرف و تعرفه: GB مطابق پنل (۱۰۲۴³ بایت)",
         menu(

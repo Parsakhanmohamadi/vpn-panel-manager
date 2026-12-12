@@ -14,10 +14,11 @@ from app.handlers.panel_form import panel_label
 from app.handlers.panel_ui import answer_callback, delete_secret_message, render, time_text
 from app.handlers.pricing import start_cost_report
 from app.handlers.traffic_ui import (
-    ADMIN_SCOPE_TEXT, page_buttons, source_label, source_page_index, source_page_slice,
+    ADMIN_SCOPE_TEXT, details_heading, page_buttons, source_label, source_page_index, source_page_slice,
 )
 from app.keyboards.panels import action, menu
 from app.panels.base import PanelError, TwoFactorRequired, UnsupportedCapability
+from app.services.report_layout import report_section
 from app.services.multi_panel_traffic import MultiPanelReport, MultiPanelTrafficService, PanelTrafficResult, TrafficSelection
 from app.services.panel_manager import PanelChanged, PanelManager
 from app.services.panel_tags import PanelTags
@@ -264,7 +265,8 @@ async def _load_catalog(
 
 def _result_header(result: PanelTrafficResult, tz: ZoneInfo) -> str:
     total = result.total_bytes
-    text = f"🖥 {_panel_label(result.selection.panel)}\n"
+    panel = result.selection.panel
+    text = f"{report_section(source_label(panel.name))}\n{panel_label(panel.panel_type, panel.panel_version)}\n"
     if total is None:
         text += f"🔴 آمار در دسترس نیست. {result.error or 'هیچ منبع انتخاب‌شده‌ای آمار معتبر ندارد.'}"
     else:
@@ -284,7 +286,7 @@ async def _show_report(
     failed = sum(item.total_bytes is None for item in report.results)
     complete = sum(item.complete for item in report.results)
     partial = len(report.results) - failed - complete
-    lines = ["📊 گزارش مجموع حجم مصرفی"]
+    lines = [f"📊 گزارش مجموع حجم مصرفی\nزمان گزارش • {time_text(report.generated_at, tz)}"]
     total = report.total_bytes
     incomplete = failed or partial
     if total is None:
@@ -295,14 +297,15 @@ async def _show_report(
     if incomplete:
         lines.append("⚠️ گزارش ناقص است.")
     lines.append(
-        f"پنل‌های انتخاب‌شده: {len(report.results)} | 🟢 کامل: {complete} | "
-        f"⚠️ ناقص: {partial} | 🔴 ناموفق: {failed}\nزمان گزارش: {time_text(report.generated_at, tz)}"
+        f"پنل‌های انتخاب‌شده: {len(report.results)}\n"
+        f"کامل {complete} • ناقص {partial} • ناموفق {failed}"
     )
     lines.append("آغاز دورهٔ شمارنده‌ها مشخص نیست و دوره‌ها ممکن است متفاوت باشند. ترافیک مشترک میان منابع یا پنل‌ها ممکن است چند بار شمرده شود.")
     if notice:
         lines.append(notice)
     flow.report_page = source_page_index(flow.report_page, len(report.results))
     span = source_page_slice(flow.report_page)
+    lines.append(details_heading("نتیجهٔ پنل‌ها", flow.report_page, len(report.results)))
     rows = []
     for index, result in enumerate(report.results[span], start=span.start):
         lines.append(_result_header(result, tz))
@@ -328,13 +331,13 @@ async def _show_detail(
     assert flow.report is not None
     flow.view = "detail"
     result = flow.report.results[flow.detail_index]
-    lines = [_result_header(result, tz)]
+    lines = ["📊 جزئیات مصرف پنل", _result_header(result, tz)]
     entries = []
     if isinstance(result.usage, OutboundReport):
         lines.append("منبع: شمارنده‌های تجمعی Outbound ثنایی")
         entries = [
-            f"{source_label(sample.tag)}\n"
-            f"آپلود: {format_bytes(sample.upload_bytes)} | "
+            f"{report_section(source_label(sample.tag))}\n"
+            f"آپلود: {format_bytes(sample.upload_bytes)}\n"
             f"دانلود: {format_bytes(sample.download_bytes)}\n"
             f"مصرف کل: {format_bytes(sample.total_bytes)}\n"
             f"زمان دریافت: {time_text(sample.retrieved_at, tz)}"
@@ -343,13 +346,15 @@ async def _show_detail(
     elif isinstance(result.usage, AdminUsage):
         lines.append("منبع: مصرف جاری ادمین‌های پاسارگارد")
         entries = [
-            f"👤 {source_label(sample.admin.username)}\nمصرف جاری: "
+            f"{report_section(source_label(sample.admin.username))}\nمصرف جاری: "
             + (format_bytes(sample.used_bytes) if sample.used_bytes is not None else "در دسترس نیست")
             + f"\nزمان دریافت: {time_text(sample.retrieved_at, tz)}"
             for sample in result.usage.samples
         ] + [f"شناسهٔ {admin_id}\nادمین قابل مشاهده نیست." for admin_id in sorted(result.usage.missing)]
     flow.detail_page = source_page_index(flow.detail_page, len(entries))
-    lines.extend(entries[source_page_slice(flow.detail_page)])
+    if entries:
+        lines.append(details_heading("منابع مصرف", flow.detail_page, len(entries)))
+        lines.extend(entries[source_page_slice(flow.detail_page)])
     rows = []
     navigation = page_buttons(flow.button, "detail_page", flow.detail_page, len(entries))
     if navigation:

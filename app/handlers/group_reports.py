@@ -24,8 +24,10 @@ async def show_group(message: Message, group_reports: GroupReports, *, notice: s
     else:
         hours = await group_reports.hourly_report_hours()
         text += (
-            f"\n\nشناسهٔ گروه: {group.chat_id}"
-            f"\nگزارش مصرف هر {hours} ساعت و گزارش روزانه و مالی در نیمه‌شب به وقت تهران ارسال می‌شوند."
+            f"\nشناسهٔ گروه: {group.chat_id}\n\n"
+            f"• گزارش ساعتی: هر {hours} ساعت\n"
+            "• گزارش روزانه و مالی: نیمه‌شب تهران\n"
+            "• چک‌لیست پرداخت: موعد ریست اتوماتیک هر تگ"
         )
         button = group_button("قطع اتصال", "disconnect", group.chat_id)
     if notice:
@@ -45,9 +47,10 @@ def make_group_router() -> Router:
         if callback_data.action == "setup":
             await render(
                 message,
-                "تاپیک‌ها را در سوپرگروه فعال کن و ربات را با مجوز مدیریت تاپیک‌ها مدیر گروه کن. "
-                "حساب خودت هم باید مدیر گروه باشد. سپس شناسهٔ عددی گروه با پیشوند ‎-100 را ارسال کن.\n\n"
-                "اعضای گروه می‌توانند گزارش‌های مصرف، مالی، تغییرات و خطاها را ببینند.",
+                "اتصال به گروه تلگرامی\n\n"
+                "۱. تاپیک‌ها را در سوپرگروه فعال کن.\n"
+                "۲. ربات را مدیر گروه کن و مجوز مدیریت تاپیک‌ها را بده.\n"
+                "۳. با حساب مدیر گروه، شناسهٔ عددی گروه با پیشوند ‎-100 را بفرست.",
                 menu([group_button("↩️ بازگشت", "open")]), screen=message.message_id,
             )
             await state.set_state(GroupState.chat_id)

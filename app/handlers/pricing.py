@@ -11,8 +11,9 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 
 from app.handlers.panel_ui import answer_callback, render, time_text
-from app.handlers.traffic_ui import page_buttons, source_page_index, source_page_slice
+from app.handlers.traffic_ui import details_heading, page_buttons, source_page_index, source_page_slice
 from app.keyboards.panels import action, menu
+from app.services.report_layout import report_label, report_section
 from app.services.group_reports import GroupReports, GroupSetupError
 from app.services.panel_manager import PanelChanged, PanelManager
 from app.services.payments import PaymentError, PaymentService
@@ -116,12 +117,12 @@ async def start_cost_report(
 
 def _cost_line(line: CostLine, basis: str) -> str:
     reading = line.reading
-    text = f"🖥 {reading.panel.name}"
+    text = report_section(report_label(reading.panel.name))
     if reading.used_bytes is not None:
         usage_label = "مصرف" if reading.complete else "مصرف دارای آمار"
         text += f"\n{usage_label}: {format_bytes(reading.used_bytes)}"
     if line.tariff is not None and line.tariff.price is not None:
-        text += f"\n{line.tariff.name}: {line.tariff.price:,} تومان / {basis}"
+        text += f"\n{report_label(line.tariff.name)}: {line.tariff.price:,} تومان / {basis}"
     if line.amount is None:
         text += f"\nهزینه محاسبه نشد. {line.reason or ''}"
     else:
@@ -135,9 +136,11 @@ async def _show_quotes(
 ) -> None:
     basis = "GB"
     lines = [
-        f"💰 گزارش هزینهٔ مصرف\nمبنای تعرفه: تومان به‌ازای {basis}",
-        f"زمان گزارش مصرف: {time_text(flow.pricing_input.measured_at, timezone)}",
+        f"💰 گزارش هزینهٔ مصرف\nزمان گزارش • {time_text(flow.pricing_input.measured_at, timezone)}",
+        f"تعرفه‌ها بر حسب تومان به‌ازای {basis} هستند.",
     ]
+    if flow.pricing_input.tag_name:
+        lines[0] += f"\nتگ • {report_label(flow.pricing_input.tag_name)}"
     volumes = [reading.used_bytes for reading in flow.pricing_input.readings if reading.used_bytes is not None]
     if volumes:
         incomplete = any(not reading.complete for reading in flow.pricing_input.readings)
@@ -148,20 +151,24 @@ async def _show_quotes(
     if any(result.incomplete for result in flow.results):
         lines.append("⚠️ گزارش هزینه ناقص است.")
     entries = []
+    totals = [report_section("جمع هزینه بر اساس تعرفه")]
     for result in flow.results:
         label = TARIFF_NAMES[result.number - 1]
         if len(result.lines) == 1 and result.lines[0].tariff is not None:
             label = result.lines[0].tariff.name
         total = result.total
         if total is None:
-            lines.append(f"{label}: مجموع هزینه در دسترس نیست.")
+            totals.append(f"{label}: مجموع هزینه در دسترس نیست.")
         else:
             title = "مجموع ناقص" if result.incomplete else "مجموع هزینه"
-            lines.append(f"{title} {label}: {format_tomans(total)}")
+            totals.append(f"{title} {label}: {format_tomans(total)}")
         for line in result.lines:
-            entries.append(f"{TARIFF_NAMES[result.number - 1]}\n{_cost_line(line, basis)}")
+            entries.append(f"{_cost_line(line, basis)}\nشمارهٔ تعرفه: {result.number}")
     flow.page = source_page_index(flow.page, len(entries))
-    lines.extend(entries[source_page_slice(flow.page)])
+    lines.append("\n".join(totals))
+    if entries:
+        lines.append(details_heading("جزئیات پنل‌ها", flow.page, len(entries)))
+        lines.extend(entries[source_page_slice(flow.page)])
     rows = []
     navigation = page_buttons(flow.button, "page", flow.page, len(entries))
     if navigation:
@@ -179,11 +186,11 @@ async def _show_tariffs(
     flow.editing = ""
     flow.nonce = secrets.token_hex(5)
     basis = "GB"
-    lines = [f"🏷 تعرفه‌های {flow.profile.panel.name}", f"مبنای تعرفه: تومان به‌ازای {basis}"]
+    lines = [f"🏷 تعرفه‌های پنل\nپنل • {report_label(flow.profile.panel.name)}", f"مبنای تعرفه: تومان به‌ازای {basis}"]
     rows = []
     for rate in flow.profile.tariffs:
         price = f"{rate.price:,} تومان / {basis}" if rate.price is not None else "غیرفعال"
-        lines.append(f"{rate.number}. {rate.name} | {price}")
+        lines.append(f"{report_section(f'تعرفهٔ {rate.number} · {report_label(rate.name)}')}\n{price}")
         rows.append([flow.button(f"نام تعرفه {rate.number}", "name", rate.number),
                      flow.button(f"قیمت تعرفه {rate.number}", "price", rate.number)])
     if notice:

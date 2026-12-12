@@ -14,6 +14,7 @@ from app.services.group_reports import GroupReports, enqueue
 from app.services.panel_manager import EditSnapshot, PanelManager
 from app.services.panel_tags import PanelTags
 from app.services.pricing import PricingInput, TariffCosts, calculate_charge, format_tomans
+from app.services.report_layout import report_entities, report_label, report_pages, report_section
 from app.services.traffic_service import format_bytes
 
 QUOTE_LIFETIME = timedelta(minutes=20)
@@ -34,21 +35,22 @@ def _payment_lines(payment: Payment, rows: list[dict], title: str) -> list[str]:
     with localcontext() as context:
         context.prec = 70
         total = Decimal(0)
-        lines = [f"{title} | شناسه {payment.id}"]
+        lines = [f"💳 {title}\nشناسه • {payment.id}"]
         if payment.payload["tag_name"]:
             lines.append(f"تگ گزارش: {payment.payload['tag_name']}")
         for row in rows:
             used = sum(row["counters"].values())
             amount = calculate_charge(used, row["price"])
             total += amount
-            lines.append(f"• {row['name']} — {format_bytes(used)} — {format_tomans(amount)}")
+            name = report_label(row["name"])
+            lines.extend(("", report_section(name), f"مصرف و هزینه • {format_bytes(used)} — {format_tomans(amount)}"))
             if row["kind"] == "pasarguard":
                 names = row.get("admin_names", {})
                 for admin_id, volume in row["counters"].items():
-                    name = names.get(admin_id, admin_id)
+                    name = report_label(names.get(admin_id, admin_id))
                     charge = calculate_charge(volume, row["price"])
                     lines.append(f"  ◦ ادمین {name} — {format_bytes(volume)} — {format_tomans(charge)}")
-        lines.append(f"مجموع تعرفهٔ {payment.payload['tariff']} — {format_tomans(total)}")
+        lines.extend(("", report_section(f"مجموع تعرفهٔ {payment.payload['tariff']} — {format_tomans(total)}")))
         return lines
 
 
@@ -150,14 +152,14 @@ class PaymentService:
     async def _publish_lines(
         bot: Bot, group: TelegramReportGroup, lines: list[str], keyboard: InlineKeyboardMarkup | None = None,
     ) -> Message:
-        chunk = ""
-        for line in lines:
-            if len(chunk) + len(line) > 1800:
-                await bot.send_message(group.chat_id, chunk, message_thread_id=group.topics["payments"])
-                chunk = ""
-            chunk += line + "\n"
+        *earlier, last = report_pages(lines)
+        for text in earlier:
+            await bot.send_message(
+                group.chat_id, text, message_thread_id=group.topics["payments"], entities=report_entities(text),
+            )
         return await bot.send_message(
-            group.chat_id, chunk, message_thread_id=group.topics["payments"], reply_markup=keyboard,
+            group.chat_id, last, message_thread_id=group.topics["payments"], reply_markup=keyboard,
+            entities=report_entities(last),
         )
 
     async def _claim(self, payment: Payment) -> None:
@@ -251,10 +253,11 @@ class PaymentService:
                     if row["kind"] == "sanaei":
                         async with self.panels.check_slots:
                             data, extension = await adapter.download_backup()
+                        caption = f"📎 پشتیبان پیش از پرداخت\nپنل • {report_label(row['name'])}\nشناسه • {payment.id}"
                         await bot.send_document(
                             group.chat_id,
                             BufferedInputFile(data, filename=f"panel-{row['id']}-{payment.id}.{extension}"),
-                            caption=f"پشتیبان پنل «{row['name']}» پیش از پرداخت {payment.id}",
+                            caption=caption, caption_entities=report_entities(caption),
                             message_thread_id=group.topics["backup"],
                         )
                 fresh = []
@@ -310,7 +313,7 @@ class PaymentService:
                 pass
             raise PaymentError(summary) from None
         await self._record(payment, "complete", completed=completed, attempted=None, completed_at=utc_now().isoformat())
-        summary = f"پرداخت {payment.id} ثبت شد. {len(completed)} شمارندهٔ انتخاب‌شده صفر شد."
+        summary = f"✅ پرداخت {payment.id} ثبت شد.\n\n{len(completed)} شمارندهٔ انتخاب‌شده صفر شد."
         await self.groups.audit(actor, f"پرداخت {payment.id} را ثبت کرد")
         try:
             if not automatic:
