@@ -1092,7 +1092,7 @@ async def test_monitor_reuses_adapter_until_connection_changes_and_then_closes_i
 
 
 @pytest.mark.asyncio
-async def test_group_settings_creates_seven_forum_topics_and_audits_settings(telegram, manager, monkeypatch):
+async def test_group_settings_creates_eight_forum_topics_and_audits_settings(telegram, manager, monkeypatch):
     from types import SimpleNamespace
     from app.services.group_reports import TOPICS
 
@@ -1103,14 +1103,14 @@ async def test_group_settings_creates_seven_forum_topics_and_audits_settings(tel
         side_effect=[SimpleNamespace(status="administrator", can_manage_topics=True), SimpleNamespace(status="creator")],
     ))
     monkeypatch.setattr(bot, "create_forum_topic", AsyncMock(
-        side_effect=[SimpleNamespace(message_thread_id=i) for i in range(10, 17)],
+        side_effect=[SimpleNamespace(message_thread_id=i) for i in range(10, 18)],
     ))
     monkeypatch.setattr(bot, "send_message", AsyncMock())
     await telegram.text("/start")
     await telegram.press("اتصال به گروه تلگرامی")
     await telegram.press("اتصال گروه")
     await telegram.text(str(group_id))
-    assert "هفت تاپیک" in telegram.last.text
+    assert "هشت تاپیک" in telegram.last.text
     assert [call.args for call in bot.create_forum_topic.await_args_list] == [(group_id, name) for name in TOPICS.values()]
     await telegram.text("/start")
     await telegram.press("⚙️ تنظیمات")
@@ -1150,7 +1150,7 @@ async def test_group_reports_persist_and_compute_midnight_totals_by_tariff(manag
     group_id = -1001234567890
     bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
                get_chat_member=AsyncMock(return_value=SimpleNamespace(status="creator")),
-               create_forum_topic=AsyncMock(side_effect=[SimpleNamespace(message_thread_id=i) for i in range(1, 8)]),
+               create_forum_topic=AsyncMock(side_effect=[SimpleNamespace(message_thread_id=i) for i in range(1, 9)]),
                send_message=AsyncMock())
     reports = GroupReports(manager)
     await reports.connect(bot, group_id, 101)
@@ -1201,7 +1201,7 @@ async def test_group_permission_and_partial_topic_creation_are_recoverable(manag
     from app.services.group_reports import GroupReports, GroupSetupError, TOPICS
 
     chat_id = -1001234567890
-    topics = [SimpleNamespace(message_thread_id=i) for i in range(1, 8)]
+    topics = [SimpleNamespace(message_thread_id=i) for i in range(1, 9)]
     bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
                get_chat_member=AsyncMock(return_value=SimpleNamespace(status="member")),
                create_forum_topic=AsyncMock())
@@ -1236,7 +1236,7 @@ async def test_group_report_marks_reset_and_missed_intervals_as_incomplete(manag
     panel, _ = await manager.panel(panel_id)
     bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
                get_chat_member=AsyncMock(return_value=SimpleNamespace(status="creator")),
-               create_forum_topic=AsyncMock(side_effect=[SimpleNamespace(message_thread_id=i) for i in range(1, 8)]),
+               create_forum_topic=AsyncMock(side_effect=[SimpleNamespace(message_thread_id=i) for i in range(1, 9)]),
                send_message=AsyncMock())
     reports = GroupReports(manager)
     await reports.connect(bot, -1001234567890, 101)
@@ -1372,7 +1372,7 @@ async def test_payment_backs_up_before_reset_and_never_resets_unselected_sources
     monkeypatch.setattr(MockAdapter, "reset_payment_counter", reset, raising=False)
 
     chat_id = -1001234567890
-    topics = dict(zip(TOPICS, range(1, 8), strict=True))
+    topics = dict(zip(TOPICS, range(1, 9), strict=True))
     async with manager.sessions.begin() as session:
         session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
     bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
@@ -1475,7 +1475,7 @@ async def test_midnight_daily_topic_lists_active_pasarguard_admins_and_whole_pan
     panel, _ = await manager.panel(panel_id)
     now = datetime(2026, 12, 12, tzinfo=REPORT_TIMEZONE)
     chat_id = -1001234567890
-    topics = dict(zip(TOPICS, range(1, 8), strict=True))
+    topics = dict(zip(TOPICS, range(1, 9), strict=True))
     async with manager.sessions.begin() as session:
         session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
     bot = Mock(send_message=AsyncMock())
@@ -1545,7 +1545,7 @@ async def test_pasarguard_hourly_details_follow_five_hour_schedule_across_midnig
     settings = MonitoringSettings(manager.sessions, Settings(_env_file=None))
     await settings.update(hourly_report_hours=5)
     chat_id = -1001234567890
-    topics = dict(zip(TOPICS, range(1, 8), strict=True))
+    topics = dict(zip(TOPICS, range(1, 9), strict=True))
     async with manager.sessions.begin() as session:
         session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
     bot = Mock(send_message=AsyncMock())
@@ -1583,3 +1583,150 @@ async def test_pasarguard_hourly_details_follow_five_hour_schedule_across_midnig
     assert "مجموع مصرف پنل پاسارگارد: 15.00 GB" in body
     assert "Alice — 5.00 GB" in body and "Bob — 10.00 GB" in body
     assert collect.await_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backup_fails", [False, True])
+async def test_automatic_schedule_bills_period_bytes_resets_exact_sources_and_rolls_up_tags(manager, monkeypatch, backup_fails):
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.database.models import AutomaticRun, TelegramReportGroup
+    from app.services.accounting_calendar import TEHRAN
+    from app.services.automatic_accounting import AutomaticAccounting
+    from app.services.group_reports import GroupReports, TOPICS
+    from app.services.panel_tags import PanelTags
+    from app.services.payments import PaymentService
+
+    moment = [datetime(2026, 12, 11, 23, 0, tzinfo=TEHRAN)]
+    monkeypatch.setattr("app.services.automatic_accounting.utc_now", lambda: moment[0])
+    monkeypatch.setattr("app.services.payments.utc_now", lambda: moment[0])
+    tag = await PanelTags(manager.sessions).add("همکاران")
+    first = replace(draft("Sanaei"), tag_id=tag.id)
+    sanaei = await seed(manager, first)
+    pg = await seed(manager, replace(first, name="PasarGuard", connection=replace(
+        first.connection, panel_type="pasarguard", panel_version="5.6.0", base_url="https://pasarguard.example/",
+    )))
+    values = {"proxy": 2 << 30, "direct": 3 << 30, "2": 1 << 30}
+    events = []
+
+    async def outbounds(_adapter):
+        return tuple(OutboundTraffic(tag, values[tag], 0, values[tag], moment[0]) for tag in ("proxy", "direct"))
+
+    async def admin_traffic(_adapter, ids):
+        assert tuple(ids) == (2,)
+        return AdminTrafficReport((AdminTraffic(PanelAdmin(2, "chosen"), values["2"], None, moment[0]),),
+                                  (), AdminScope.ALL)
+
+    async def send_backup(*args, **kwargs):
+        events.append("backup")
+        if backup_fails:
+            raise OSError("test upload failure")
+
+    async def reset(_adapter, name):
+        events.append(name)
+        values[name] = 0
+
+    monkeypatch.setattr(MockAdapter, "download_backup", AsyncMock(return_value=(b"backup", "db")), raising=False)
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", outbounds, raising=False)
+    monkeypatch.setattr(MockAdapter, "get_admin_traffic", admin_traffic, raising=False)
+    monkeypatch.setattr(MockAdapter, "reset_payment_counter", reset, raising=False)
+    chat_id = -1001234567890
+    topics = dict(zip(TOPICS, range(1, len(TOPICS) + 1), strict=True))
+    async with manager.sessions.begin() as session:
+        session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
+    bot = Mock(id=100, get_chat=AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)),
+               get_chat_member=AsyncMock(return_value=SimpleNamespace(status="creator")),
+               send_document=AsyncMock(side_effect=send_backup), send_message=AsyncMock())
+    groups = GroupReports(manager)
+    monkeypatch.setattr(groups, "sample", AsyncMock())
+    service = AutomaticAccounting(manager, groups, PaymentService(manager, groups), frozenset({101}))
+    await service.create(bot, 101, sanaei, "*", "daily", None, 1)
+    await service.create(bot, 101, pg, "2", "weekly", None, 1)
+    values.update(proxy=4 << 30, direct=5 << 30, **{"2": 4 << 30})
+    moment[0] += timedelta(hours=1)
+    await service.tick(bot)
+    await service.tick(bot)
+    await groups.deliver(bot)
+    text = "\n".join(call.args[1] for call in bot.send_message.await_args_list
+                     if call.kwargs["message_thread_id"] == topics["automatic"])
+    assert "جمع تگ «همکاران»" in text and "ادمین 2" in text
+    assert "PasarGuard" in text and "Sanaei" in text
+    async with manager.sessions() as session:
+        runs = list(await session.scalars(select(AutomaticRun).order_by(AutomaticRun.id)))
+        assert len(runs) == 2 and all(run.reported for run in runs)
+    if backup_fails:
+        assert events == ["backup", "2"]
+        assert [run.status for run in runs] == ["paused", "complete"]
+        assert "جمع فقط شامل دوره‌های تکمیل‌شده است" in text
+        assert "3,600 تومان" in text and values["proxy"] == 4 << 30
+    else:
+        assert events == ["backup", "proxy", "direct", "2"]
+        assert [run.status for run in runs] == ["complete", "complete"]
+        assert "جمع مصرف: 7.00 GB | جمع هزینه: 8,400 تومان" in text
+        values.update(proxy=1 << 30, direct=2 << 30)
+        moment[0] += timedelta(days=1)
+        await service.tick(bot)
+        assert events[-3:] == ["backup", "proxy", "direct"]
+
+
+@pytest.mark.asyncio
+async def test_custom_automatic_schedule_requires_confirmation_and_arms_on_full_hour(telegram, manager, monkeypatch):
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from app.database.models import AutomaticRun, TelegramReportGroup
+    from app.services.accounting_calendar import TEHRAN
+    from app.services.group_reports import TOPICS
+
+    moment = [datetime(2026, 12, 12, 8, 41, tzinfo=TEHRAN)]
+    monkeypatch.setattr("app.services.automatic_accounting.utc_now", lambda: moment[0])
+    now = datetime.now(UTC)
+    await seed(manager, draft("Saved panel"))
+    monkeypatch.setattr(MockAdapter, "get_outbound_traffic", AsyncMock(return_value=(
+        OutboundTraffic("proxy", 4 << 30, 0, 4 << 30, now),
+    )), raising=False)
+    reset = AsyncMock()
+    monkeypatch.setattr(MockAdapter, "reset_payment_counter", reset, raising=False)
+
+    chat_id = -1001234567890
+    topics = dict(zip(TOPICS, range(1, len(TOPICS) + 1), strict=True))
+    async with manager.sessions.begin() as session:
+        session.add(TelegramReportGroup(chat_id=chat_id, active=True, topics=topics, checkpoint={}))
+    bot = telegram.bot
+    monkeypatch.setattr(bot, "get_chat", AsyncMock(return_value=SimpleNamespace(type="supergroup", is_forum=True)))
+    monkeypatch.setattr(bot, "get_chat_member", AsyncMock(return_value=SimpleNamespace(status="creator")))
+
+    account = telegram.dispatcher["automatic_accounting"]
+    await telegram.text("/start")
+    await telegram.press("محاسبه اتوماتیک")
+    await telegram.press("افزودن برنامه")
+    await telegram.press("Saved panel")
+    await telegram.press("تنظیم دلخواه")
+    await telegram.text("۱۰۰۱")
+    assert "از ۱ تا ۱۰۰۰" in telegram.last.text
+    await telegram.text("۱")
+    awaits = await account.list()
+    assert awaits == []
+    await telegram.press("تعرفه اول · 1,200 تومان / GB")
+    assert "همهٔ اوت‌باندها" in telegram.last.text
+    await telegram.press("تأیید و فعال‌سازی ریست خودکار")
+    (schedule,) = await account.list()
+    assert schedule.status == "arming" and schedule.due_at == datetime(2026, 12, 12, 9, tzinfo=TEHRAN)
+    moment[0] = datetime(2026, 12, 12, 9, tzinfo=TEHRAN)
+    await account.tick(bot)
+    (schedule,) = await account.list()
+    assert schedule.status == "active" and schedule.period_start == moment[0]
+    assert schedule.due_at == moment[0] + timedelta(hours=1)
+    assert schedule.baseline == {"proxy": 4 << 30}
+    reset.assert_not_awaited()
+
+    moment[0] += timedelta(hours=1, minutes=3)
+    await account.tick(bot)
+    assert await account.list() == []
+    async with manager.sessions() as session:
+        run = await session.scalar(select(AutomaticRun))
+        assert run.status == "paused"
+        assert "زمان مقرر" in run.result["error"]
+    reset.assert_not_awaited()

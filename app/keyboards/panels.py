@@ -36,4 +36,5 @@ def main_menu() -> InlineKeyboardMarkup:
         [action("📊 حجم مصرفی", "traffic"), action("💰 محاسبه هزینه مصرف", "cost")],
         [action("📈 آمار کلی", "stats"), action("⚙️ تنظیمات", "settings")],
         [action("مدیریت تگ‌ها", "tags"), group_button("اتصال به گروه تلگرامی", "open")],
+        [action("محاسبه اتوماتیک", "automatic")],
     )

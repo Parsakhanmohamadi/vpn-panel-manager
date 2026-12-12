@@ -16,7 +16,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.models import BotSetting, Payment, TelegramReportGroup, TelegramReportMessage
+from app.database.models import AutomaticSchedule, BotSetting, Payment, TelegramReportGroup, TelegramReportMessage
 from app.services.group_traffic import (
     HOURS_PER_SLOT, INTERVAL, CounterSample, collect_samples, daily_cost, daily_rates, daily_volume, hourly_pasarguard, interval_bytes,
     record_interval,
@@ -35,6 +35,7 @@ TOPICS = {
     "changes": "گزارش تغییرات",
     "finance": "حساب و کتاب",
     "payments": "پرداختی‌ها",
+    "automatic": "محاسبه اتوماتیک",
 }
 REPORT_TIMEZONE = ZoneInfo("Asia/Tehran")
 SAMPLE_GRACE = timedelta(minutes=2)
@@ -82,6 +83,7 @@ class GroupReports:
         self.panels = panels
         self.sessions = panels.sessions
         self._lock = asyncio.Lock()
+        self._sampling = asyncio.Lock()
         self._generation = 0
         self._last_errors: dict[str, float] = {}
 
@@ -157,6 +159,9 @@ class GroupReports:
                 await session.execute(update(Payment).where(
                     Payment.chat_id == chat_id, Payment.status == "pending",
                 ).values(status="expired"))
+                await session.execute(update(AutomaticSchedule).where(
+                    AutomaticSchedule.chat_id == chat_id, AutomaticSchedule.status.in_(("active", "arming")),
+                ).values(status="paused"))
                 await session.execute(delete(TelegramReportMessage).where(TelegramReportMessage.chat_id == chat_id))
             self._generation += 1
             try:
@@ -264,6 +269,10 @@ class GroupReports:
         return hours if hours is not None else DEFAULT_HOURLY_REPORT_HOURS
 
     async def sample(self, now: datetime | None = None) -> None:
+        async with self._sampling:
+            await self._sample(now)
+
+    async def _sample(self, now: datetime | None) -> None:
         generation = self._generation
         group = await self.active_group()
         if group is None:
