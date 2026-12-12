@@ -87,6 +87,7 @@ class OutboundTraffic:
 class PanelAdmin:
     id: int
     username: str
+    status: str | None = None
 
 
 @dataclass(frozen=True)

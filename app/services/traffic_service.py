@@ -17,7 +17,7 @@ from app.services.panel_manager import Connection, PanelChanged, PanelManager
 BYTES_PER_GB = 1024**3
 
 
-def format_bytes(value: int) -> str:
+def format_bytes(value: int | Decimal) -> str:
     with localcontext() as context:
         context.prec = max(28, len(str(value)) + 8)
         amount = (Decimal(value) / BYTES_PER_GB).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from zoneinfo import ZoneInfo
@@ -16,7 +17,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.models import Payment, TelegramReportGroup, TelegramReportMessage
-from app.services.group_traffic import INTERVAL, collect_samples, daily_cost, daily_volume, interval_bytes, record_interval
+from app.services.group_traffic import (
+    INTERVAL, collect_samples, daily_cost, daily_rates, daily_volume, interval_bytes, record_interval,
+    record_pasarguard_interval,
+)
 from app.services.panel_manager import PanelManager
 from app.services.pricing import PricingService
 from app.services.traffic_service import format_bytes
@@ -256,15 +260,20 @@ class GroupReports:
         samples = await collect_samples(self.panels)
         timely = timely and now - boundary + timedelta(seconds=monotonic() - started) <= SAMPLE_GRACE
         snapshots = {sample.key: sample.checkpoint() for sample in samples} if timely else {}
-        daily = {key: dict(row) for key, row in previous.get("daily", {}).items()}
+        daily = deepcopy(previous.get("daily", {}))
         old_day = previous.get("day")
         closing_day = (boundary - timedelta(seconds=1)).date().isoformat()
         pending: list[tuple[str, list[str]]] = []
         pricing = PricingService(self.panels)
 
         async def close_day(day: str) -> None:
-            pending.append(("daily", daily_volume(day, daily)))
-            pending.append(("finance", await daily_cost(day, daily, samples, pricing)))
+            for sample in samples:
+                row = daily.get(sample.key)
+                if sample.panel.panel_type == "pasarguard" and row is not None and "admins" not in row:
+                    record_pasarguard_interval(daily, sample, previous=None)
+            rated = await daily_rates(daily, samples, pricing)
+            pending.extend(("daily", lines) for lines in daily_volume(day, daily, rated))
+            pending.append(("finance", daily_cost(day, daily, rated)))
 
         if old_day and old_day != closing_day:
             await close_day(old_day)
@@ -273,9 +282,13 @@ class GroupReports:
         consecutive = last is not None and boundary - last == INTERVAL
         for sample in samples:
             used = None
-            if consecutive and timely:
-                used = interval_bytes(previous["snapshots"].get(sample.key), snapshots[sample.key])
-            record_interval(daily, sample.key, sample.panel.name, used)
+            before = previous["snapshots"].get(sample.key) if consecutive and timely else None
+            if before is not None:
+                used = interval_bytes(before, snapshots[sample.key])
+            if sample.panel.panel_type == "pasarguard":
+                record_pasarguard_interval(daily, sample, before)
+            else:
+                record_interval(daily, sample.key, sample.panel.name, used)
             amount = "ناموجود" if used is None else format_bytes(used)
             window.append(f"• {sample.panel.name} — {amount}")
             if sample.issue:
