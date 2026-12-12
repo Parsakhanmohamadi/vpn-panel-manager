@@ -10,15 +10,15 @@ from app.services.traffic_service import OutboundSnapshot, build_admin_usage, bu
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        (1_000_000_000, "1.00 GB"),
-        (1024**3, "1.07 GB"),
-        (10**12, "1,000.00 GB"),
+        (1_000_000_000, "0.93 GB"),
+        (1024**3, "1.00 GB"),
+        (1024**4, "1,024.00 GB"),
         (1, "<0.01 GB"),
         (0, "0.00 GB"),
-        (1_005_000_000, "1.01 GB"),
+        (1024**3 + 1024**3 // 100, "1.01 GB"),
     ],
 )
-def test_byte_formatting_uses_decimal_gigabytes(value, expected):
+def test_byte_formatting_matches_dashboard_gigabytes(value, expected):
     assert format_bytes(value) == expected
 
 

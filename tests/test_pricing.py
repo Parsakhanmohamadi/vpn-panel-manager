@@ -23,9 +23,9 @@ def test_invalid_tariff_price_is_rejected(text):
 
 
 def test_decimal_charges_keep_exact_large_and_fractional_amounts():
-    assert calculate_charge(1_500_000_000, 2000) == Decimal(3000)
-    assert calculate_charge(1, 1) == Decimal("0.000000001")
-    assert calculate_charge((2**64 - 1) * 10**9, 2**63 - 1) == Decimal(
+    assert calculate_charge(3 * 2**29, 2000) == Decimal(3000)
+    assert calculate_charge(1, 1) == Decimal("0.000000000931322574615478515625")
+    assert calculate_charge((2**64 - 1) * 2**30, 2**63 - 1) == Decimal(
         (2**64 - 1) * (2**63 - 1)
     )
     assert format_tomans(Decimal("1.5")) == "2 تومان"
@@ -36,12 +36,12 @@ def test_decimal_charges_keep_exact_large_and_fractional_amounts():
 def test_invoice_rounds_after_adding_exact_panel_charges():
     rate = TariffRate(1, "Example", 1)
     panels = [
-        RatedPanel(PanelConsumption(Panel(id=index, name=f"Panel {index}"), 490_000_000, True), (rate,))
+        RatedPanel(PanelConsumption(Panel(id=index, name=f"Panel {index}"), 7 * 2**26, True), (rate,))
         for index in (1, 2)
     ]
     invoice = price_report(panels, 1)
-    assert [line.amount for line in invoice.lines] == [Decimal("0.49"), Decimal("0.49")]
-    assert invoice.total == Decimal("0.98")
+    assert [line.amount for line in invoice.lines] == [Decimal("0.4375"), Decimal("0.4375")]
+    assert invoice.total == Decimal("0.875")
     assert format_tomans(invoice.total) == "1 تومان"
 
 
@@ -51,8 +51,8 @@ def test_each_tariff_uses_its_own_panel_price_and_keeps_incomplete_costs_distinc
         return RatedPanel(reading, tuple(TariffRate(n, f"Rate {n}", price) for n, price in enumerate(prices, 1)))
 
     panels = (
-        item(1, 100 * 10**9, True, (2000, 1000, None)),
-        item(2, 200 * 10**9, True, (1500, None, 3000)),
+        item(1, 100 * 2**30, True, (2000, 1000, None)),
+        item(2, 200 * 2**30, True, (1500, None, 3000)),
         item(3, None, False, (1300, None, None), "پنل موقتاً در دسترس نیست."),
         item(4, 0, False, (None, 42, None)),
     )

@@ -48,7 +48,7 @@ class MonitoringSettings:
         initial = {
             "id": 1, "monitoring_interval": defaults.monitoring_interval,
             "failure_threshold": defaults.failure_threshold, "notifications_enabled": defaults.notifications_enabled,
-            "traffic_unit_mode": "decimal", "request_timeout": defaults.request_timeout,
+            "traffic_unit_mode": "binary", "request_timeout": defaults.request_timeout,
             "max_concurrent_requests": defaults.max_concurrent_requests, "display_timezone": defaults.display_timezone,
         }
         async with self.sessions.begin() as session:

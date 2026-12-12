@@ -34,7 +34,7 @@ async def show_monitoring_settings(
         f"فاصلهٔ بررسی: {options.interval} ثانیه\n"
         f"تعداد خطاهای متوالی برای هشدار: {options.failure_threshold}\n"
         f"هشدار تغییر وضعیت: {status}\n"
-        f"منطقهٔ زمانی نمایش: {timezone.key}\nمبنای مصرف و تعرفه: GB ده‌دهی",
+        f"منطقهٔ زمانی نمایش: {timezone.key}\nمبنای مصرف و تعرفه: GB مطابق پنل (۱۰۲۴³ بایت)",
         menu(
             [action(toggle, "monitor_notifications", int(not options.notifications_enabled))],
             [action("تغییر فاصلهٔ بررسی", "monitor_interval")],
